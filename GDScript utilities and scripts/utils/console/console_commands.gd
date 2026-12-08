@@ -1,150 +1,78 @@
-const WindowUtils = Quack.WindowUtils
 const BBCode = Console.BBCode
-const Network = Quack.Network
-const NetDebug = Network.NetDebug
-const ByteUtils = Quack.ByteUtils
-const Tickrate = Quack.Tickrate
-const TimeUtils = Quack.TimeUtils
-const QuackMultiplayer = Network.QuackMultiplayer
-const ServerBrowser = Network.ServerBrowser
-const Settings = Quack.Settings
+const Profiler = preload("res://utilities/profiler.gd")
+#region Generic helper functions
+static func get_root() -> Window:
+	return (Engine.get_main_loop() as SceneTree).get_root()
+static func get_tree() -> SceneTree:
+	return (Engine.get_main_loop() as SceneTree)
+# based on https://www.reddit.com/r/godot/comments/l8ximk/comment/iuh97y0/ (https://web.archive.org/web/20221031115507/https://www.reddit.com/r/godot/comments/l8ximk/comment/iuh97y0/)
+static func to_binary_string(num: int, Ob: bool = false, min_size: int = 0) -> String:
+	var string := ""
+	var n : = num
+	while n > 0:
+		string = str(n&1) + string
+		n = n>>1
+	assert(string.bin_to_int() == num, "String %s.bin_to_int() number %s != %s."%[string,string.bin_to_int(),num])
+	# Why is this not working?
+	#string.lpad(min_size,"0")
+	if min_size > string.length():
+		for i in min_size - string.length():
+			string = "0" + string
+	if Ob:
+		string = "0b" + string
+	return string
+#endregion
 
 const quit_aliases: PackedStringArray = ["exit","stop"]
+const quit_help = "Quits the game. " + help_help
 static func quit_cmd() -> void:
-	# lmao hac, otherwise tries to set window settings etc
-	Quack.root.focus_entered.disconnect(Quack.on_window_focused)
-	Quack.tree.quit()
+	get_tree().quit()
 
-static func max_fps_cmd(fps: int) -> void:
-	WindowUtils.set_max_fps(fps)
-
-const in_game_help_string = " while in-game (while 3D scenes are active)."
-const menu_help_string = " while in menus (while a 3D scene isn't active)."
-const nofocus_help_string = " while out of focus (when the game's window is minimized, clicked off of, etc)."
-
-const max_fps_help_string = "Sets the maximum FPS that the game can run at%s"
-
-const max_game_fps_help = max_fps_help_string%in_game_help_string
-static func max_game_fps_cmd(fps: int) -> void:
-	WindowUtils.set_max_game_fps(fps)
-
-const max_menu_fps_help = max_fps_help_string%menu_help_string
-static func max_menu_fps_cmd(fps: int) -> void:
-	WindowUtils.set_max_menu_fps(fps)
-
-const max_fps_nofocus_help = max_fps_help_string%nofocus_help_string
-const max_fps_nofocus_aliases: PackedStringArray = ["max_fps_out_of_focus","max_no_focus_fps","max_fps_no_focus","max_fps_minimized","max_minimized_fps"]
-static func max_fps_nofocus_cmd(fps: int) -> void:
-	WindowUtils.set_max_out_of_focus_fps(fps)
-
-const res_help_string = "Sets the resolution of the game%s"
-
-const res_game_help = res_help_string%in_game_help_string
-static func res_game_cmd(resx: int, resy: int) -> void:
-	WindowUtils.set_game_res(Vector2i(resx,resy))
-
-const res_help = res_help_string%" immediately. Saves as a game setting if in-game, otherwise saves as a menu setting."
-static func res_cmd(resx: int, resy: int) -> void:
-	WindowUtils.set_res(Vector2i(resx,resy))
-
-const res_menu_help = res_help_string%menu_help_string
-static func res_menu_cmd(resx: int, resy: int) -> void:
-	WindowUtils.set_game_res(Vector2i(resx,resy))
-
-const set_vsync_aliases: PackedStringArray = ["vsync"]
-static func set_vsync_cmd(mode: int) -> void:
-	WindowUtils.set_vsync(clampi(mode,DisplayServer.VSYNC_DISABLED,DisplayServer.VSYNC_MAILBOX))
-
-static func get_vsync_cmd() -> void:
-	Console.write("Vsync is %s."%("on" if WindowUtils.is_root_vsync_enabled() else "off"))
-
-const change_scene_help = "Changes the current scene to a given filepath."
-static func change_scene_cmd(scene_path: String) -> void:
-	Network.reset_if_connected() # Might come back to bite me
-	Quack.tree.change_scene_to_file(scene_path)
-	Quack.defer_to_next_frame(Quack.on_scene_changed)
-
-const potato_help = "Quick and dirty way to help the game run on lower end machines. Sets the game's 3D render scale to 0.2 and max FPS to 60."
-static func potato_cmd() -> void:
-	render_scale_cmd(0.2)
-	max_fps_cmd(60)
-
-static func setup_perf_overlay() -> CanvasLayer:
-	if Settings.get_setting_safe("quack/performance_overlay/enabled",false) == false:
+const max_fps_help = "Sets the maximum FPS of the game using Engine.set_max_fps."
+static func max_fps_cmd(fps: int = -1) -> void:
+	if fps == -1:
+		Console.cwrite("Current max FPS:",Engine.get_max_fps())
 		return
-	
-	# Can't do this because Quack isn't initialized yet lmao so im hacking
-	# this to defer it and this func never actually returns anything lmao
-	#var overlay := perf_menu.instantiate() as CanvasLayer
-	#Quack.root.add_child(overlay)
-	#return overlay
-	performance_overlay_cmd.call_deferred()
-	return
+	elif fps == -2:
+		fps = roundi(DisplayServer.screen_get_refresh_rate())
+	Engine.set_max_fps(fps)
+	Console.cwrite("Max FPS set to:",Engine.get_max_fps())
 
-const perf_menu: PackedScene = preload("res://interface/perf_overlay/perf_overlay.tscn")
-static var perf_overlay: CanvasLayer = setup_perf_overlay()
-const performance_overlay_aliases: PackedStringArray = ["perf_overlay"]
-static func performance_overlay_cmd() -> void:
-	if perf_overlay == null:
-		perf_overlay = perf_menu.instantiate()
-		Quack.root.add_child(perf_overlay)
+const res_help = "Sets the resolution of the game."
+static func res_cmd(resx: int, resy: int) -> void:
+	get_root().set_size(Vector2i(resx,resy))
+
+const vsync_aliases: PackedStringArray = ["v_sync","set_v_sync","get_v_sync"]
+const vsync_help = "If a valid argument is included, sets vsync to the desired value. Otherwise, returns the current vsync value."
+static func vsync_cmd(mode: int = -1) -> void:
+	var real_mode := clampi(mode,DisplayServer.VSYNC_DISABLED,DisplayServer.VSYNC_MAILBOX)
+	if mode == real_mode:
+		Console.write("Setting vsync to %s."%["on" if mode else "off"])
+		DisplayServer.window_set_vsync_mode(mode)
 	else:
-		perf_overlay.queue_free()
-		perf_overlay = null
+		
+		Console.write("Vsync is %s."%("on" if DisplayServer.window_get_vsync_mode() else "off"))
 
-static func print_perf_overlay_cmd() -> void:
-	if perf_overlay:
-		Console.write(perf_overlay)
+#const change_scene_help = "Changes the current scene to a given filepath."
+#static func change_scene_cmd(scene_path: String) -> void:
+	#get_tree().change_scene_to_file(scene_path)
 
-static func print_perf_overlay_nl_cmd() -> void:
-	if perf_overlay:
-		Console.write(str(perf_overlay).replacen(", ","\n"))
-
-static func print_perf_overlay_t_cmd() -> void:
-	if perf_overlay:
-		Console.write(str(perf_overlay).replacen(", ","\t"))
-
-const net_menu: PackedScene = preload("res://interface/net_overlay/net_overlay.tscn")
-const NetOverlay = preload("res://interface/net_overlay/net_overlay.gd")
-static var net_overlay: NetOverlay
-const net_overlay_aliases: PackedStringArray = ["network_overlay"]
-static func net_overlay_cmd() -> void:
-	if net_overlay == null:
-		net_overlay = net_menu.instantiate() as NetOverlay
-		Quack.root.add_child(net_overlay)
-	else:
-		net_overlay.queue_free()
-		net_overlay = null
-
-static func advanced_readout_cmd(uid: int) -> void:
-	if net_overlay:
-		if Quack.Network.Serializer.uid_map.has(uid):
-			NetOverlay.AdvancedSerializerReadout.assign(net_overlay.advanced_readouts_parent,uid)
+const fullscreen_help = "Turns fullscreen on, or turns it off if the argument false is passed."
+static func fullscreen_cmd(onoff := true) -> void:
+	if onoff:
+		if not OS.has_feature("editor"):
+			get_root().mode = Window.MODE_EXCLUSIVE_FULLSCREEN
 		else:
-			Console.writerr("UID %s does not exist!"%uid)
+			get_root().mode = Window.MODE_FULLSCREEN
 	else:
-		Console.writerr("Net overlay does not exist!")
-
-static func track_serializers_cmd() -> void:
-	if net_overlay:
-		if net_overlay.tracking:
-			net_overlay.untrack_serializers()
-		else:
-			net_overlay.track_serializers()
-	else:
-		Console.writerr("Net overlay does not exist!")
+		get_root().mode = Window.MODE_WINDOWED
 
 static func toggle_fullscreen_cmd() -> void:
-	WindowUtils.toggle_fullscreen()
+	fullscreen_cmd(get_root().mode == Window.MODE_WINDOWED)
 
-static func set_fullscreen_cmd(toggle: bool) -> void:
-	WindowUtils.set_fullscreen(toggle)
-
-static func fullscreen_cmd() -> void:
-	WindowUtils.go_fullscreen()
-
+const windowed_help = "Forces the game into windowed mode."
 static func windowed_cmd() -> void:
-	WindowUtils.go_windowed()
+	fullscreen_cmd(false)
 
 # maybe only make this work if its a debug build
 const change_setting_help = "Changes the supplied setting path to the supplied new value. Only works if the new value is the same type as the previous value. Does NOT update setting variables used by scripts. (i.e. For most custom settings, a restart is required before changes take effect)."
@@ -170,6 +98,7 @@ static func get_setting_cmd(setting: String) -> void:
 		return Console.writerr("Setting %s does not exist."%setting)
 
 const get_all_settings_advanced_aliases: PackedStringArray = ["get_settings_advanced","get_settings_a"]
+const get_all_settings_advanced_help = "Prints every single setting in ProjectSettings and their properties to the console."
 static func get_all_settings_advanced_cmd() -> void:
 	var properties := ProjectSettings.get_property_list()
 	for property in properties:
@@ -181,7 +110,7 @@ static func get_all_settings_advanced_cmd() -> void:
 				if (property[key] is String or property[key] is StringName) and property[key] == "":
 					continue
 				Console.write(BBCode.set_color(Console.indent_string+str(key)+": ",Color.CYAN)+BBCode.set_color(
-					type_string(property[key]) if key == "type" else ByteUtils.to_binary_string(property[key],false,29) if key == "usage" or key == "hint" else str(property[key]),Color.GREEN))
+					type_string(property[key]) if key == "type" else to_binary_string(property[key],false,29) if key == "usage" or key == "hint" else str(property[key]),Color.GREEN))
 				await Console.await_if_out_of_time()
 		Console.write(
 			BBCode.set_color(Console.indent_string+"value: ",Color.CYAN)+
@@ -189,7 +118,7 @@ static func get_all_settings_advanced_cmd() -> void:
 			)
 		await Console.await_if_out_of_time()
 
-#const get_all_settings_aliases: PackedStringArray = ["get_settings"]
+const get_all_settings_help = "Prints every single setting in Projectsettings and their values to the console."
 static func get_all_settings_cmd() -> void:
 	var properties := ProjectSettings.get_property_list()
 	for property in properties:
@@ -201,8 +130,9 @@ static func get_all_settings_cmd() -> void:
 static func write_setting(setting: String) -> void:
 	Console.write(BBCode.set_color(setting as String + ": ",Color.YELLOW)+BBCode.set_color(str(ProjectSettings.get_setting(setting)),Color.LIGHT_SALMON))
 
-const get_settings_section_aliases: PackedStringArray = ["get_settings","check_settings","get_settings_s"]
-static func get_settings_section_cmd(section: String = "") -> void:
+const get_settings_aliases: PackedStringArray = ["get_settings_section","check_settings","get_settings_s"]
+const get_settings_help = "Prints the settings and their values at the supplied path to the console."
+static func get_settings_cmd(section: String = "") -> void:
 	if section.is_empty():
 		get_all_settings_cmd()
 		return
@@ -212,17 +142,16 @@ static func get_settings_section_cmd(section: String = "") -> void:
 			write_setting(property.name as String)
 			await Console.await_if_out_of_time()
 
-const time_scale_aliases: PackedStringArray = ["set_time_scale","change_time_scale"]
+const time_scale_aliases: PackedStringArray = ["set_time_scale","change_time_scale", "get_time_scale"]
 const time_scale_auth_only = true
+const time_scale_help = "Sets the engine's timescale to the supplied value, or prints it to the console if an invalid argument is passed."
 static func time_scale_cmd(amnt: float = 0.) -> void:
 	if amnt <= 0.:
-		get_time_scale_cmd()
+		Console.write("Engine time scale is %s"%Engine.time_scale)
 		return
-	Tickrate.change_time_scale(amnt)
+	Engine.time_scale = amnt
 
-static func get_time_scale_cmd() -> void:
-	Console.write("Engine time scale is %s"%Engine.time_scale)
-
+const reset_time_scale_help = "Sets the engine's timescale to 1."
 static func reset_time_scale_cmd() -> void:
 	time_scale_cmd(1)
 
@@ -236,23 +165,7 @@ const mem_help_string = "Prints the current and peak static memory usages to the
 
 const print_mem_help = mem_help_string%"bytes."
 static func print_mem_cmd() -> void:
-	Console.write("Current memory usage: %s Bytes\nPeak memory usage: %s Bytes"%[OS.get_static_memory_usage(),OS.get_static_memory_peak_usage()])
-
-const print_mem_gb_help = mem_help_string%"gigabytes."
-static func print_mem_gb_cmd() -> void:
-	var static_mem: int = OS.get_static_memory_usage()
-	var peak_static_mem: int = OS.get_static_memory_peak_usage()
-	var static_mem_gb: float = ByteUtils.bytes_to_gigabytes(static_mem)
-	var peak_static_mem_gb: float = ByteUtils.bytes_to_gigabytes(peak_static_mem)
-	Console.write("Current memory usage: %s Gigabytes\nPeak memory usage: %s Gigabytes"%[static_mem_gb,peak_static_mem_gb])
-
-const print_mem_mb_help = mem_help_string%"megabytes."
-static func print_mem_mb_cmd() -> void:
-	var static_mem: int = OS.get_static_memory_usage()
-	var peak_static_mem: int = OS.get_static_memory_peak_usage()
-	var static_mem_mb: float = ByteUtils.bytes_to_megabytes(static_mem)
-	var peak_static_mem_mb: float = ByteUtils.bytes_to_megabytes(peak_static_mem)
-	Console.write("Current memory usage: %s Megabytes\nPeak memory usage: %s Megabytes"%[static_mem_mb,peak_static_mem_mb])
+	Console.write("Current memory usage: %s\nPeak memory usage: %s"%[String.humanize_size(OS.get_static_memory_usage()),String.humanize_size(OS.get_static_memory_peak_usage())])
 
 const print_mem_verbose_help = mem_help_string%"bytes, megabytes, and gigabytes. Also prints the following:
 	- The total amount of usable physical memory on the device, in bytes or -1 if unknown.
@@ -262,117 +175,39 @@ const print_mem_verbose_help = mem_help_string%"bytes, megabytes, and gigabytes.
 const print_mem_verbose_aliases: PackedStringArray = ["print_mem_verb","print_mem_v"]
 static func print_mem_verbose_cmd() -> void:
 	print_mem_cmd()
-	Console.writeln()
-	print_mem_mb_cmd()
-	Console.writeln()
-	print_mem_gb_cmd()
-	Console.writeln()
 	var meminfo: Dictionary = OS.get_memory_info()
 	var value: int
 	for key in meminfo:
 		value = meminfo[key] as int
-		Console.write("%s: %s Bytes (%s MB) (%s GB)"%[key,value,ByteUtils.bytes_to_megabytes(value),ByteUtils.bytes_to_gigabytes(value)])
+		Console.write("%s: %s"%[key,String.humanize_size(value)])
 
 static func inst2dict2array(node: Node) -> Array:
 	return inst_to_dict(node).values()
-
-const DeathComponent = preload("res://gameplay/player/death_component.gd")
-#const kill_auth_only = true
-const kill_aliases: PackedStringArray = ["kill_me"]
-static func kill_cmd(remote_sender_id: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player and player is PlayerCharacter:
-		if DeathComponent.component_list.has(player as PlayerCharacter):
-			DeathComponent.component_list[player as PlayerCharacter].die()
-
-#const reset_player_health_auth_only = true
-static func reset_player_health_cmd(remote_sender_id: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player:
-		if HealthComponent.component_list.has(player):
-			Console.write("Fully healing player %s."%[player.name])
-			var component := HealthComponent.component_list[player]
-			component.set_health(component.max_health)
-		else:
-			Console.writerr("Player %s doesn't have a health component."%player.name)
-	else:
-		Console.writerr("No player to heal.")
-
-#const heal_me_auth_only = true
-const heal_me_aliases: PackedStringArray = ["heal_player"]
-static func heal_me_cmd(remote_sender_id: int, amount: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player:
-		if HealthComponent.component_list.has(player):
-			Console.write("Healing player %s for %s."%[player.name,amount])
-			HealthComponent.component_list[player].heal(amount)
-		else:
-			Console.writerr("Player %s doesn't have a health component."%player.name)
-	else:
-		Console.writerr("No player to heal.")
-
-#const hurt_me_auth_only = true
-const hurt_me_aliases: PackedStringArray = ["hurt_player"]
-static func hurt_me_cmd(remote_sender_id: int, amount: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player:
-		if HealthComponent.component_list.has(player):
-			Console.write("Damaging player %s for %s."%[player.name,amount])
-			HealthComponent.component_list[player].damage(amount)
-		else:
-			Console.writerr("Player %s doesn't have a health component."%player.name)
-	else:
-		Console.writerr("No player to damage.")
-
-#const change_health_by_auth_only = true
-const HealthComponent = preload("res://gameplay/health_component.gd")
-const change_health_by_aliases: PackedStringArray = ["change_health"]
-static func change_health_by_cmd(remote_sender_id: int, amount: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player:
-		if HealthComponent.component_list.has(player):
-			Console.write("Changing player %s health by %s."%[player.name,amount])
-			HealthComponent.component_list[player].change_health(amount)
-		else:
-			Console.writerr("Player %s doesn't have a health component."%player.name)
-	else:
-		Console.writerr("No player to change health of.")
-
-const set_health_auth_only = true
-static func set_health_cmd(remote_sender_id: int, health: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player:
-		if HealthComponent.component_list.has(player):
-			Console.write("Setting player health to %s."%[player.name,health])
-			HealthComponent.component_list[player].set_health(health)
-		else:
-			Console.writerr("Player %s doesn't have a health component."%player.name)
-	else:
-		Console.writerr("No player to set health of.")
 
 const render_scale_help = "Sets the game's 3D render scale as a factor of 1."
 const render_scale_aliases: PackedStringArray = ["set_render_scale","set_renderscale"]
 static func render_scale_cmd(scale: float = -1.) -> void:
 	if scale == -1.:
-		Console.write("Render scale is currently %s."%snappedf(WindowUtils.get_render_scale(),.001))
+		Console.write("Render scale is currently %s."%snappedf(get_root().get_scaling_3d_scale(),.001))
 		return
-	WindowUtils.set_render_scale(scale)
+	var root := get_root()
+	root.set_scaling_3d_scale(scale)
+	apply_render_scale(root.get_scaling_3d_scale())
 
-const Audio = preload("res://utils/audio.gd")
-const set_volume_help = "Sets the game's master volume as a factor of 1."
-const set_volume_aliases: PackedStringArray = ["set_volume","master_volume","set_master_volume"]
-static func volume_cmd(scale: float = -1.) -> void:
-	if scale == -1.:
-		Console.write("Volume is currently %s%."%snappedf(100.*Audio.get_volume(),.001))
-		return
-	Audio.set_volume(scale)
-	#Audio.change_master_volume(scale)
+static func apply_render_scale(scale: float, tree := get_tree()) -> void:
+	for node:SubViewport in tree.get_nodes_in_group(&"3DViewport"):
+		node.set_scaling_3d_scale(scale)
 
 const upnp_test_aliases: PackedStringArray = ["test_upnp"]
 const upnp_test_debug_only = true
+const upnp_test_help = "Checks if a UPnP device is available on a worker thread."
 static func upnp_test_cmd() -> void:
-	ThreadUtils.add_thread(upnp_test)
 	Console.write("Starting UPnP test...")
+	var task_id := WorkerThreadPool.add_task(upnp_test,false,"UPNP Test")
+	var process_frame := get_tree().process_frame
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
 
 static func upnp_test() -> void:
 	var upnp := UPNP.new()
@@ -383,7 +218,7 @@ static func upnp_test() -> void:
 
 static func helpstringhack() -> String:
 	return help_string
-static var help_string = "
+static var help_string := "
 Enter commands by typing a command name. If a command accepts arguments, type arguments using spaces to separate them.\n\nTo show a list of all comands, use the command " + BBCode.set_color("show_commands",Color.CYAN)+".
 
 For information about a specific command, use the command "+BBCode.set_color("help",Color.CYAN)+" with the command you'd like information about as its argument.
@@ -404,6 +239,7 @@ static func help_cmd(...args) -> void:
 				Console.push_warn("%s is a %s, not a valid string."%[arg,type_string(typeof(arg))])
 
 const show_commands_aliases: PackedStringArray = ["show_all_commands","get_commands","commands", "show_c","print_commands","print_c","show_all_c","print_all_c"]
+const show_commands_help = "Prints all commands (excluding aliases) to the console."
 static func show_commands_cmd() -> void:
 	Console.write("All commands:")
 	for command in Console.commands:
@@ -413,7 +249,7 @@ static func show_commands_cmd() -> void:
 
 static func specific_command_help(command_string: String) -> void:
 	
-	var command: Console.CommandInfo = Console.command_string_map.get(command_string)
+	var command: Console.CommandInfo = Console.get_command(command_string)
 	if command == null:
 		return Console.write("Command %s does not exist."%[command_string])
 	
@@ -466,7 +302,7 @@ static func specific_command_help(command_string: String) -> void:
 		for alias in command.get_aliases():
 			Console.write(Console.indent_string+BBCode.set_color(alias,Color.CYAN * 0.7))
 
-static func get_shortcuts_cmd() -> void:
+static func get_keybind_shortcuts_cmd() -> void:
 	for shortcut in Console.shortcuts:
 		get_binds_cmd(shortcut)
 
@@ -484,60 +320,15 @@ static func help_advanced_cmd() -> void:
 			Console.writeln()
 		await Console.await_if_out_of_time()
 
-static func doesntwork() -> void:
-	Console.writerr("doesnt work lmao")
-
-const run_code_test_help = "Debug-only command that executes the supplied function in the Code Tests.gd file, if it exists. If 'all' is supplied as an argument, executes all functions in Code Tests.gd"
-const run_code_test_aliases: PackedStringArray = ["code_test","test_code","test_function","test_func","function_test","func_test"]
-const run_code_test_debug_only = true
-static func run_code_test_cmd(test: String) -> void:
-	if !Quack.is_exported():
-		var tests: GDScript = load("res://dev/code_tests.gd")
-		var methods: Array[Dictionary] = tests.get_script_method_list()
-		if test == all:
-			for method in methods:
-				if method.args.is_empty():
-					Console.write("Running code test %s..."%method.name)
-					tests.call(method.name)
-			return
-		var method_idx: int = -1
-		for i in methods.size():
-			if methods[i].name == test:
-				method_idx = i
-		if method_idx == -1:
-			return Console.writerr("Test %s does not exist."%[test])
-		if !methods[method_idx].args.is_empty():
-			return Console.writerr("This function accepts arguments, which aren't supported for being called from the console.")
-		tests.call(test)
-
-const get_code_tests_help = "Debug-only command that prints every available code test function in Code Tests.gd."
-const get_code_tests_debug_only = true
-static func get_code_tests_cmd() -> void:
-	if !Quack.is_exported():
-		var tests: GDScript = load("res://Dev/Code Tests.gd")
-		var methods: Array[Dictionary] = tests.get_script_method_list()
-		for method in methods:
-			if method.args.is_empty():
-				Console.write(method.name as String)
-				await Console.await_if_out_of_time()
-
-const run_all_code_tests_help = "Executes the command 'run_code_test' with the argument 'all' supplied."
-const all = "all"
-const run_all_code_tests_debug_only = true
-static func run_all_code_tests_cmd() -> void:
-	run_code_test_cmd(all)
-
 const MAIN_MENU_SETTING_PATH = "application/run/main_scene"
 static var MAIN_MENU_FILEPATH: String = ProjectSettings.get_setting(MAIN_MENU_SETTING_PATH)
 static func main_menu_cmd() -> void:
 	assert(!MAIN_MENU_FILEPATH.is_empty(), "nvm i gotta change how i implement MAIN_MENU_FILEPATH cuz its empty rn")
-	if Quack.tree.current_scene.scene_file_path == MAIN_MENU_FILEPATH:
+	var tree := get_tree()
+	if tree.current_scene.scene_file_path == MAIN_MENU_FILEPATH:
 		return Console.write("Already at main menu.")
 	Console.write("Returning to main menu.")
-	if Network.multiplayer_connected():
-		disconnect_cmd()
-	else:
-		change_scene_cmd(MAIN_MENU_FILEPATH)
+	tree.change_scene_to_file(MAIN_MENU_FILEPATH)
 
 const clear_console_help = "Clears all text from the game's embedded console. Does not clear the game's log or console window, and does not clear the console's input history."
 const clear_console_aliases: PackedStringArray = ["clear"]
@@ -546,475 +337,50 @@ static func clear_console_cmd() -> void:
 
 const reset_window_help = "Sets the game's main window to windowed mode, resets its size to default, and centers it on the device's main screen."
 static func reset_window_cmd() -> void:
-	var root: Window = Quack.root
+	var root: Window = get_root()
 	if root.get_mode() != Window.MODE_WINDOWED:
 		root.set_mode(Window.MODE_WINDOWED)
 	root.size = root.content_scale_size
 	var primary_screen: int = DisplayServer.get_primary_screen()
 	root.set_current_screen(primary_screen)
+	@warning_ignore("integer_division")
 	root.position = DisplayServer.screen_get_size(primary_screen)/2 - root.size/2
 	root.size_changed.emit() # maybe call deferred if it's also ever deferred in window utils
 
-static func is_scene_file(file: String) -> bool:
-	return file.trim_suffix(".remap").get_extension() == "tscn"
-
-const LEVEL_DIRECTORY = "res://gameplay/level/levels"
-static var playable_levels := get_playable_levels()
-static func get_playable_levels() -> PackedStringArray:
-	var levels := PackedStringArray([])
-	# Probably won't pick up on anything but I guess it's a good fallback
-	for file in DirAccess.get_files_at(LEVEL_DIRECTORY):
-		file = file.trim_suffix(".remap")
-		if file.get_extension() == "tscn":
-			levels.append(file)
-	
-	for folder in DirAccess.get_directories_at(LEVEL_DIRECTORY):
-		for file in DirAccess.get_files_at(LEVEL_DIRECTORY+"/"+folder):
-			file = file.trim_suffix(".remap")
-			if file.get_extension() == "tscn":
-				levels.append(folder+"/"+file)
-	return levels
-
-const get_networked_node_types_debug_only = true
-static var networked_nodes: Array[NetworkedNode]
-static func get_networked_node_types_cmd() -> void:
-	if networked_nodes.is_empty(): get_networked_node_types_at("res://gameplay/",networked_nodes)
-	for config in networked_nodes:
-		await write_networked_node_type(config)
-
-static func write_networked_node_type(config: NetworkedNode) -> bool:
-	Console.write_in_color("%s [%s]:"%[config.resource_name,config.resource_path],Color.CHOCOLATE)
-	await write_script_properties(config,["properties"])
-	Console.colored_writevar(config.properties)
-	Console.writeln()
-	await Console.await_if_out_of_time()
-	return true
-
-const get_networked_node_type_debug_only = true
-static func get_networked_node_type_cmd(type: String) -> void:
-	if networked_nodes.is_empty(): get_networked_node_types_at("res://gameplay/",networked_nodes)
-	for config in networked_nodes:
-		if config.resource_path.containsn(type):
-			await write_networked_node_type(config)
-
-static func get_networked_node_types_at(dir: String, nodes: Array[NetworkedNode]) -> void:
-	var fname: String
-	for file in DirAccess.get_files_at(dir):
-		fname = dir.path_join(file)
-		if ResourceLoader.exists(fname,"NetworkedNode"):
-			nodes.append(load(fname))
-	for subdir in DirAccess.get_directories_at(dir):
-		get_networked_node_types_at(dir.path_join(subdir),nodes)
-
-static func level_exists(level_name: String) -> int:
-	for i in playable_levels.size():
-		var level := playable_levels[i]
-		if (level.get_file().get_basename().get_basename() if Quack.is_exported() else level.get_file().get_basename()).to_lower() == level_name.to_lower():
-			return i
-	return -1
-
-const get_playable_levels_aliases: PackedStringArray = ["get_levels","print_levels","print_playable_levels","levels","playable_levels"]
-static func get_playable_levels_cmd() -> void:
-	for level in playable_levels:
-		Console.write(level)
-
-static func reload_levels_cmd() -> void:
-	playable_levels = get_playable_levels()
-	Console.write("Playable levels reloaded.")
-
-const LEVEL_DIRECTORY_PLUS = "res://gameplay/level/levels/%s"
-const play_defer_launch_arg = true
-static func play_cmd(level_name: String, tickrate: int = 0) -> void:
-	await Network.await_packets_ready()
-	if tickrate < 1:
-		tickrate = Engine.physics_ticks_per_second
-	Console.push_warn("Normally would check if resources are ready here")
-	#if !Resources.resources_ready:
-		#return Console.writerr("Can't start a game yet! Resources haven't been fully loaded.")
-	var level_idx := level_exists(level_name)
-	if level_idx == -1:
-		return Console.writerr("Level %s does not exist!"%level_name)
-	if Engine.get_physics_ticks_per_second() != tickrate:
-		Engine.set_physics_ticks_per_second(tickrate)
-	Network.reset_if_connected()
-	Quack.change_scene(LEVEL_DIRECTORY_PLUS%playable_levels[level_idx])
-
-const create_server_defer_launch_arg = true
-static func create_server_cmd(level_name: String, tickrate: int = 0, snapshot_tickrate := -1, max_players := 20, max_spectators := 4, port: int = Network.DEFAULT_PORT) -> void:
-	if tickrate < 1:
-		tickrate = Engine.physics_ticks_per_second
-	var level_idx := level_exists(level_name)
-	if level_idx == -1:
-		return Console.writerr("Level %s does not exist!"%level_name)
-	Network.create_dedicated_server(LEVEL_DIRECTORY_PLUS%playable_levels[level_idx],max_players,max_spectators,tickrate,snapshot_tickrate,port)
-
-
-const host_defer_launch_arg = true
-static func host_cmd(level_name: String, tickrate: int = 0, snapshot_tickrate := -1, max_players := 20, max_spectators := 4, port: int = Network.DEFAULT_PORT) -> void:
-	if tickrate < 1:
-		tickrate = Engine.physics_ticks_per_second
-	var level_idx := level_exists(level_name)
-	if level_idx == -1:
-		return Console.writerr("Level %s does not exist!"%level_name)
-	Network.host(LEVEL_DIRECTORY_PLUS%playable_levels[level_idx],max_players,max_spectators,tickrate,snapshot_tickrate,port)
-
 const reset_window_soft_help = "Sets the game's main window to windowed mode, resets its size to default, and centers it on its current screen."
 static func reset_window_soft_cmd() -> void:
-	var root: Window = Quack.root
+	var root: Window = get_root()
 	if root.get_mode() != Window.MODE_WINDOWED:
 		root.set_mode(Window.MODE_WINDOWED)
 	root.size = root.content_scale_size
+	@warning_ignore("integer_division")
 	root.position = DisplayServer.screen_get_size(root.get_current_screen())/2 - root.size/2
 
-const sensitive_info_warning_string = "WARNING: CAREFUL BEFORE USING THIS COMMAND WHILE SCREEN IS VISIBLE! SENSITIVE INFORMATION CAN BE EXPOSED!"
-const get_ip_help = "Prints the device's IPv4 address. %s"%sensitive_info_warning_string
-static func get_ip_cmd() -> void:
-	Console.write("Local IPv4: " + Network.get_hostname_desktop())
-
-const get_public_ip_debug_only = true
-const get_public_ip_help = "Prints the device's PUBLIC IPv4 address, or IPv6 if the argument true is passed. %s"%sensitive_info_warning_string
-static func get_public_ip_cmd(ipv6: bool = false) -> void:
-	if ipv6:
-		if Network.pub_ipv6.is_empty():
-			await Network.ConnectivityTester.get_public_ip(ipv6)
-	elif Network.pub_ipv4.is_empty():
-		await Network.ConnectivityTester.get_public_ip(ipv6)
-	Console.write("Public %s: "%("IPv6" if ipv6 else "IPv4") + BBCode.set_color_by_type(Network.pub_ipv6 if ipv6 else Network.pub_ipv4))
-
-const get_all_ip_help = "Prints every local address of the device. %s"%sensitive_info_warning_string
-static func get_all_ip_cmd() -> void:
-	var local_addys: PackedStringArray = IP.get_local_addresses()
-	Console.write("List of all local addresses:")
-	for addy in local_addys:
-		Console.write(addy)
-
-const get_connect_command_aliases: PackedStringArray = ["get_connect_cmd","get_connect_code"]
-const get_connect_command_auth_only = true
-const get_connect_command_debug_only = true
-const get_connect_command_help = "Prints a command to connect to the current hosted game over the internet. %s"%sensitive_info_warning_string
-static func get_connect_command_cmd(ipv6: bool = false) -> void:
-	var v4: bool = not ipv6
-	# This is really inelegant and stupid lololololololol
-	if ipv6:
-		if Network.pub_ipv6.is_empty():
-			await Network.ConnectivityTester.get_public_ip(true)
-			if Network.pub_ipv6.is_empty():
-				Console.writerr("Checking public IPv6 address failed. Trying to get public IPv4 address...")
-				if Network.pub_ipv4.is_empty():
-					await Network.ConnectivityTester.get_public_ip()
-					if Network.pub_ipv4.is_empty():
-						return Console.writerr("Checking public IPv4 address failed.")
-			v4 = true
-	elif Network.pub_ipv4.is_empty():
-		await Network.ConnectivityTester.get_public_ip()
-		if Network.pub_ipv4.is_empty():
-			Console.writerr("Checking public IPv4 address failed. Trying to get public IPv6 address...")
-			if Network.pub_ipv6.is_empty():
-				await Network.ConnectivityTester.get_public_ip(true)
-				if Network.pub_ipv6.is_empty():
-					return Console.writerr("Checking public IPv6 address failed.")
-			v4 = false
-	Console.write("\nConnect code:\n\n%s\n\n"%BBCode.set_color("connect_with_port %s %s"%[Network.pub_ipv4 if v4 else Network.pub_ipv6,Network.peer.host.get_local_port()],Color.GREEN))
-
-const get_all_interfaces_help = "Prints every network adapter of the device. %s"%sensitive_info_warning_string
-const get_all_interfaces_aliases: PackedStringArray = ["get_interfaces"]
-static func get_all_interfaces_cmd() -> void:
-	var interfaces: Array[Dictionary] = IP.get_local_interfaces()
-	Console.write("List of all internet interfaces:")
-	write_array_of_dicts(interfaces,Console.text_max_frame_duration_before_deferrment)
-
-const connect_help = "Tries to connect a game session to the supplied IP address using the game's default gameplay port."
-static func connect_cmd(ip: String, port: int = Network.DEFAULT_PORT, listen_port: int = 0) -> void:
-	Network.connect_to_server(ip,port,listen_port)
-
-const disconnect_help = "Disconnects from the current game session, if any exists. Also can be used to shut down game session while hosting, or to return to main menu from other scenes, including singleplayer levels."
-static func disconnect_cmd() -> void:
-	Console.write("Disconnecting from server.")
-	Network.reset()
-
-const go_first_person_aliases: PackedStringArray = ["go_fp"]
-static func go_first_person_cmd() -> void:
-	doesntwork()
-static func get_func_length(nodepath: String, function: String) -> void:
-	@warning_ignore("static_called_on_instance")
-	Console.write(str(Quack.get_func_length(Callable(Quack.root.get_node(NodePath(nodepath)),function))))
-
-static func pingtest_all() -> void:
-	if Network.is_server():
-		Console.write("Pinging all peers...")
-		Console.receive_pingtest.rpc()
-		Console.ping_start_time = Time.get_ticks_usec()
-
-const ping_test_varadic_reason = "peer IDs"
-const ping_test_help = "Pings the supplied peers' console and calculates their latency, in microseconds. If no peer is supplied, pings all connected peers."
-static func ping_test_cmd(...peers) -> void:
-	if peers.is_empty():
-		if Network.is_server():
-			pingtest_all()
-		else:
-			pingtest(Network.SERVER)
-	else:
-		for peer:int in peers:
-			pingtest(peer)
-
-static func pingtest(peer: int) -> void:
-	if peer == Network.SERVER or Network.is_server():
-		Console.write("Pinging peer %s"%[peer])
-		Console.receive_pingtest.rpc_id(peer)
-		Console.ping_start_time = Time.get_ticks_usec()
-
-const sens_help = "Sets the player's 3D camera mouse sensitivity, in hundreths of degrees. E.g. A sensitivity of 5 changes the player's camera angle by 0.05 degrees every time a mouse input is registered."
-const sens_aliases: PackedStringArray = ["sensitivity","change_sensitivity","set_sensitivity","change_sens","set_sens"]
-static func sens_cmd(sens: float) -> void:
-	Inputs.change_sens(sens)
-
-static func c_sens_cmd(sens: float) -> void:
-	Inputs.change_csens(sens)
-
-const net_info_string = "Auth frame signature: %s
-Input signature: %s
-Used input signature: %s
-Received input signature: %s
-Frame delay: %s
-Server input delay: %s
-Network input delay: %s
-Total input delay: %s"
-
-const cant_get_net_info_err_msg = "Can't get net info if not connected to a multiplayer game."
-
-const get_net_info_help = "Prints information about the local client's game session information. Including:
-	Their current known authoritative frame signature
-	Their current input signature
-	Their most recently used input signature
-	Their current known authoritative received input signature
-	Their current known input delay on the server's end, in physics frames.
-	Their current known input delay caused by network latency, in physics frames.
-	Their current known total input delay, in physics frames."
-static func get_net_info_cmd(client: int) -> void:
-	doesntwork()
-	#if Network.multiplayer_connected():
-		#if client < 1:
-			#Console.write("Client ID: %s."%GameState.local_client.id)
-		#client = GameState.local_client.id if client < 1 else client
-		#if !GameState.clients.has(client):
-			#return Console.write("Invalid client %s."%client)
-		#Console.write(net_info_string%Array(get_client_info(client)))
-	#else:
-		#Console.write(cant_get_net_info_err_msg)
-
-static func get_client_info(id: int) -> PackedInt64Array:
-	doesntwork()
-	return []
-	#var client := GameState.clients[id] as Client
-	#return [
-				#client.last_acknowledged_frame,client.input_signature,
-				#client.last_used_input_signature,client.last_received_input_signature,
-				#client.frame_delay,client.get_server_input_delay(),
-				#client.get_network_input_delay(),client.get_total_input_delay()
-			#]
-
-const get_net_info_ms_help = "Prints information about the local client's game session, in milliseconds."
-static func get_net_info_ms_cmd(client: int) -> void:
-	doesntwork()
-	#if Network.multiplayer_connected():
-		#if client < 1:
-			#Console.write("Client ID: %s."%GameState.local_client.id)
-		#client = GameState.local_client.id if client < 1 else client
-		#if !GameState.clients.has(client):
-			#return Console.write("Invalid client %s."%client)
-		#var client_info: Array = get_client_info(client)
-		#for i in range(4,8):
-			#client_info[i] = "%sms"%TimeUtils.frames_to_ms_f(client_info[i])
-		#Console.write(net_info_string%client_info)
-	#else:
-		#Console.write(cant_get_net_info_err_msg)
-
-const get_net_info_verbose_help = "Prints information about the local client's game session, in physics frames AND in milliseconds."
-const get_net_info_verbose_aliases: PackedStringArray = ["get_net_info_v","get_net_info_verb","net_info_verb","net_info_v","net_info_verbose"]
-static func get_net_info_verbose_cmd(client: int) -> void:
-	doesntwork()
-	#if Network.multiplayer_connected():
-		#if client < 1:
-			#Console.write("Client ID: %s."%GameState.local_client.id)
-		#client = GameState.local_client.id if client < 1 else client
-		#if !GameState.clients.has(client):
-			#return Console.write("Invalid client %s."%client)
-		#var client_info: Array = get_client_info(client)
-		#for i in range(4,8):
-			#var frames: int = client_info[i] as int
-			#client_info[i] = "%s frames, %sms"%[frames,TimeUtils.frames_to_ms_f(frames)]
-		#Console.write(net_info_string%client_info)
-	#else:
-		#Console.write(cant_get_net_info_err_msg)
-
-const change_tickrate_aliases: PackedStringArray = ["set_tickrate","tickrate","change_physics_simulation_rate"]
-const change_tickrate_auth_only = true
-static func change_tickrate_cmd(rate: int = 0) -> void:
+const tickrate_aliases: PackedStringArray = ["set_tickrate","tickrate","change_physics_simulation_rate","change_tickrate"]
+const tickrate_auth_only = true
+const tickrate_help = "Sets the engine's physics ticks per second, or prints the current tickrate to the console if an invalid argument is passed."
+static func tickrate_cmd(rate: int = 0) -> void:
 	if rate <= 0:
-		Console.write("Current tickrate: %s"%Tickrate.target_physics_rate)
+		Console.write("Current tickrate: %s"%Engine.physics_ticks_per_second)
 		return
-	Tickrate.set_physics_simulation_rate(rate)
+	Engine.physics_ticks_per_second = rate
 
 const slow_mo_auth_only = true
+const slow_mo_debug_only = true # This is only done because my description of it is bad and it's slightly complicated.
+const slow_mo_help = "Unlike time_scale, which maintains the same physics tickrate but multiplies process and physics process delta values by a specified value, this command alters the engine's timescale and tickrate relative to its timescale."
 static func slow_mo_cmd(frac: float) -> void:
 	@warning_ignore("narrowing_conversion")
 	# kinda dumb and overcomplicated to get this as a setting but idk maybe it
 	# makes things slightly more intuitive if someone changes the tickrate project
 	# setting
 	var tickrate := clampi((ProjectSettings.get_setting("physics/common/physics_ticks_per_second",60) as int * frac) as int,1,42069)
-	Tickrate.set_physics_simulation_rate(tickrate)
-	Tickrate.change_time_scale(frac)
+	Engine.physics_ticks_per_second = tickrate
+	Engine.time_scale = frac
 	Console.write("Going %sx slowmo, timescale of %s and tickrate of %s."%[frac,frac,tickrate])
-
-const connect_debug_debug_only = true
-static func connect_debug_cmd(ip: String) -> void:
-	if !NetDebug.lag_faker_active():
-		NetDebug.start_lag_faker(ip)
-	connect_cmd(ip)
-
-const start_net_debugger_aliases: PackedStringArray = ["start_lag_faker"]
-const start_net_debugger_debug_only = true
-static func start_net_debugger_cmd() -> void:
-	if Network.multiplayer_connected():
-		return Console.writerr("Cannot start debugger while connected to multiplayer.")
-	NetDebug.start_lag_faker()
-
-static func write_lag_faker_not_running() -> void:
-	Console.write("No lag faker currently running.")
-
-const store_packets_debug_only = true
-static func store_packets_cmd() -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	var newval := !lag_faker.store_packets
-	lag_faker.store_packets = newval
-	Console.write("Storing packets." if newval else "No longer storing packets.")
-
-const lf_print_in_packets_debug_only = true
-static func lf_print_in_packets_cmd() -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	Console.write("In packets:")
-	for packet in lag_faker.in_queue.history:
-		Console.write(packet._to_string())
-		await Console.await_if_out_of_time()
-
-const print_in_packets_on_receive_debug_only = true
-static func print_in_packets_on_receive_cmd() -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	Console.write("Toggling printing of in packets when received...")
-	lag_faker.print_in_queue = !lag_faker.print_in_queue
-
-const print_out_packets_on_send_debug_only = true
-static func print_out_packets_on_send_cmd() -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	Console.write("Toggling printing of out packets when sent...")
-	lag_faker.print_out_queue = !lag_faker.print_out_queue
-
-const lf_print_out_packets_debug_only = true
-static func lf_print_out_packets_cmd() -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	Console.write("Out packets:")
-	for packet in lag_faker.out_queue.history:
-		Console.write(packet._to_string())
-		await Console.await_if_out_of_time()
-
-static func try_get_lag_faker() -> NetDebug.LagFaker:
-	if !NetDebug.get_lag_faker():
-		start_net_debugger_cmd()
-	return NetDebug.get_lag_faker()
-
-const stop_net_debugger_aliases: PackedStringArray = ["stop_lag_faker"]
-const stop_net_debugger_debug_only = true
-static func stop_net_debugger_cmd() -> void:
-	if Network.multiplayer_connected():
-		return Console.writerr("Cannot end debugger while connected to multiplayer.")
-	NetDebug.stop_lag_faker()
-
-const fake_lag_debug_only = true
-static func fake_lag_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.set_min_latency(TimeUtils.msecf_to_usec(amount))
-
-const fake_jitter_debug_only = true
-static func fake_jitter_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.set_jitter(TimeUtils.msecf_to_usec(amount))
-	lag_faker.set_jitter_variance(1.)
-
-const fake_loss_debug_only = true
-static func fake_loss_cmd(frequency: int) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.set_loss(frequency)
-
-const fake_lag_client_debug_only = true
-static func fake_lag_client_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.client_params.fake_min_latency_usec = TimeUtils.msecf_to_usec(amount)
-
-const fake_lag_server_debug_only = true
-static func fake_lag_server_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.server_params.fake_min_latency_usec = TimeUtils.msecf_to_usec(amount)
-
-const fake_jitter_client_debug_only = true
-static func fake_jitter_client_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.client_params.fake_jitter_usec = TimeUtils.msecf_to_usec(amount)
-
-const fake_jitter_server_debug_only = true
-static func fake_jitter_server_cmd(amount: float) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.server_params.fake_jitter_usec = TimeUtils.msecf_to_usec(amount)
-
-const packet_loss_curve_path = "res://Utilities/Packet Loss Sin Curve.tres"
-
-const use_packet_loss_curve_debug_only = true
-static func use_packet_loss_curve_cmd() -> void:
-	var lag_faker := NetDebug.get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	lag_faker.set_loss_curve(packet_loss_curve_path)
-
-const use_packet_jitter_curve_debug_only = true
-static func use_packet_jitter_curve_cmd() -> void:
-	var lag_faker := NetDebug.get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	lag_faker.set_jitter_curve(packet_loss_curve_path)
-
-const fake_loss_client_debug_only = true
-static func fake_loss_client_cmd(frequency: int) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.client_params.fake_loss = frequency
-
-const fake_loss_server_debug_only = true
-static func fake_loss_server_cmd(frequency: int) -> void:
-	var lag_faker := try_get_lag_faker()
-	if !lag_faker: return write_lag_faker_not_running()
-	
-	lag_faker.server_params.fake_loss = frequency
 
 static func write_script_properties(object: Object,exceptions: PackedStringArray = [],prefix: String = "") -> bool:
 	for property in object.get_property_list():
-		if QuackMultiplayer.is_script_variable(property) and !exceptions.has(property.name):
+		if (property.usage as int) & PROPERTY_USAGE_SCRIPT_VARIABLE and !exceptions.has(property.name):
 			Console.colored_desc(prefix+property.name,object[property.name])
 			await Console.await_if_out_of_time()
 	return true
@@ -1023,11 +389,11 @@ const reload_console_commands_aliases: PackedStringArray = ["reload_console","re
 const reload_console_commands_debug_only = true
 static func reload_console_commands_cmd() -> void:
 	Console.reload_commands()
+	re_add_shortcuts()
 	Console.write("Console commands reloaded.")
 const get_all_classes_info_debug_only = true
 static func get_all_classes_info_cmd() -> void:
 	var global_class_list: Array[Dictionary] = ProjectSettings.get_global_class_list()
-	await Console.await_if_out_of_time()
 	for c in global_class_list:
 		Console.write(String(c.class))
 		write_script_info(load(c.path))
@@ -1049,34 +415,54 @@ static func get_class_info_cmd(name: String) -> void:
 
 static func write_script_info(script: Script) -> void:
 	var constant_map: Dictionary = script.get_script_constant_map()
-	await Console.await_if_out_of_time()
+	#await Console.await_if_out_of_time()
 	Console.write("Constants:")
 	for constant in constant_map:
 		Console.write(Console.indent_string+"%s: %s"%[constant,str(constant_map[constant])])
-		await Console.await_if_out_of_time()
+		#await Console.await_if_out_of_time()
 	Console.writelns(2)
 	
 	Console.write("Properties:")
-	await write_array_of_dicts(script.get_script_property_list())
+	write_array_of_dicts(script.get_script_property_list())
 	
 	Console.write("Methods:")
-	await write_array_of_dicts(script.get_script_method_list())
+	write_array_of_dicts(script.get_script_method_list())
 	
 	Console.write("Signals:")
-	await write_array_of_dicts(script.get_script_signal_list())
+	write_array_of_dicts(script.get_script_signal_list())
 
-static func write_array_of_dicts(array: Array[Dictionary],await_frac: float = 0.1) -> bool:
+static func write_array_of_dicts(array: Array[Dictionary]) -> bool:
 	for dict in array:
-		await write_dict_stringkeyonly(dict,await_frac)
+		write_dict_stringkeyonly(dict)
 		Console.writeln()
 	return true
 
-static func write_dict_stringkeyonly(dict: Dictionary,await_frac: float = 0.1) -> bool:
-	await Quack.await_if_out_of_time(await_frac)
+const hurt_me_auth_only = true
+static func hurt_me_cmd(amnt: int, idx := 1) -> void:
+	var players := Game.get_service("Players") as Players
+	if players:
+		if players.local_player:
+			idx = clampi(idx-1,0,players.local_player.num_controllers-1)
+			var controller := players.local_player.player_controllers[idx]
+			if controller.body:
+				controller.body.health_component.take_damage(null,amnt)
+
+const kill_me_auth_only = true
+const kill_me_aliases: PackedStringArray = ["kill"]
+static func kill_me_cmd(idx: int = 1) -> void:
+	hurt_me_cmd(42069,idx)
+
+const get_health_auth_only = true
+static func get_health_cmd() -> void:
+	var nodes := get_tree().get_nodes_in_group(&"health")
+	if not nodes.is_empty():
+		Console.cwrite(nodes[0].health)
+
+static func write_dict_stringkeyonly(dict: Dictionary) -> void:
+	#Console.await_if_out_of_time(await_frac)
 	for key in dict:
 		Console.write(Console.indent_string+"%s: %s"%[key,str(dict[key])])
-		await Quack.await_if_out_of_time(await_frac)
-	return true
+		#Console.await_if_out_of_time(await_frac)
 
 const get_classes_debug_only = true
 static func get_classes_cmd() -> void:
@@ -1088,37 +474,76 @@ static func get_classes_cmd() -> void:
 			await Console.await_if_out_of_time()
 		Console.writeln()
 
-const get_server_list_aliases: PackedStringArray = ["get_servers"]
-static func get_server_list_cmd() -> void:
-	var servers: Dictionary = Network.server_browser.servers
-	var server: ServerBrowser.ServerInfo
-	for id: int in servers.keys():
-		server = servers[id]
-		Console.write(BBCode.set_color("\t%s:%s"%[server.ip,server.port],Color.YELLOW))
+static func register_key_for_action(key: String, action: StringName) -> void:
+	var event := InputEventKey.new()
+	var keycode := OS.find_keycode_from_string(key)
+	if keycode == KEY_NONE:
+		return Console.writerr("Invalid key %s."%key)
+	event.set_physical_keycode(keycode)
+	if InputMap.action_has_event(action,event):
+		Console.writerr("Action %s is already bound to button %s."%[action,key])
+	else:
+		InputMap.action_add_event(action,event)
+		save_input_action(action)
 
-const connect_local_help = "Connects to local server on local server list (viewable with get_server_list) at the supplied index, if valid."
-static func connect_local_cmd(idx: int) -> void:
-	var servers: Dictionary = Network.server_browser.servers
-	if servers.is_empty():
-		return Console.write("No available servers on local network.")
-	idx = clampi(idx,1,servers.size())
-	var server: ServerBrowser.ServerInfo = servers[servers.keys()[idx-1]]
-	connect_cmd(server.ip,server.port)
+static func save_input_action(action: StringName) -> void:
+	var setting_path: String = "input/"+action
+	var events := InputMap.action_get_events(action)
+	var setting: Dictionary = ProjectSettings.get_setting(setting_path,{"deadzone": 0.5, "events": events})
+	if setting.events != events:
+		setting.events = events
+	ProjectSettings.set_setting(setting_path,setting)
 
+static func remove_action(key: String, action: StringName) -> void:
+	var event := get_key_event(key)
+	if InputMap.action_has_event(action,event):
+		remove_action_event(action,event)
+	else:
+		Console.writerr("Action %s is not bound to button %s."%[action,key])
+
+static func remove_action_event(action: StringName, event: InputEvent) -> void:
+	assert(InputMap.action_has_event(action,event), "Action %s must have event %s in order to remove it."%[action,event]) # could be InputMap.event_is_action(event,action)
+	InputMap.action_erase_event(action,event)
+	save_input_action(action)
+	@warning_ignore("static_called_on_instance")
+	if Console.command_string_map.has(Console.get_command_key(String(action))):
+		if InputMap.action_get_events(action).is_empty():
+			InputMap.erase_action(action)
+			ProjectSettings.clear("input/"+action)
+			Console.shortcuts.erase(action)
+
+static func get_key_event(key: String) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.set_physical_keycode(OS.find_keycode_from_string(key))
+	return event
+
+static func remove_key_from_all_actions(key: String) -> void:
+	var event := get_key_event(key)
+	var action_unbinded: bool
+	for action in InputMap.get_actions():
+		if InputMap.event_is_action(event,action):
+			Console.write("Unbinding key %s from action %s."%[key,action])
+			remove_action_event(action,event)
+			action_unbinded = true
+	if !action_unbinded:
+		Console.writerr("Key %s not bound to any actions."%key)
+
+@warning_ignore_start("static_called_on_instance")
 const bind_help = "Binds the supplied button to the supplied action, if it exists, OR binds the supplied button to a supplied console command in place of an action. For instance, a regular action bind can be created as follows: 'bind B ui_back' will execute the action 'ui_back' whenever the B key is pressed. A command bind can be created as follows: 'bind Q quit' will execute the command 'quit' whenever the Q key is pressed."
 static func bind_cmd(button: String, action: String) -> void:
 	var actn := StringName(action)
 	if InputMap.has_action(actn):
 		Console.write("Binding %s to action %s."%[button,action])
-		Inputs.register_key_for_action(button,action)
-	elif Console.command_string_map.has(action):
+		register_key_for_action(button,action)
+	elif Console.command_string_map.has(Console.get_command_key(action.substr(0,action.findn(" ")))):
 		Console.write("Binding %s to command %s."%[button,action])
 		if !InputMap.has_action(actn):
 			Console.write("Adding command shortcut action %s."%action)
 			Console.add_shortcut(actn)
-		Inputs.register_key_for_action(button,action)
+		register_key_for_action(button,action)
 	else:
 		Console.writerr("Action %s does not exist."%action)
+@warning_ignore_restore("static_called_on_instance")
 
 const get_actions_help = "Prints every action in the game, including custom command actions."
 static func get_actions_cmd() -> void:
@@ -1182,13 +607,13 @@ static func unbind_cmd(button: String, action: String) -> void:
 		return unbind_button_cmd(button)
 	if InputMap.has_action(action):
 		Console.write("Unbinding %s from action %s"%[button,action])
-		Inputs.remove_action(button,StringName(action))
+		remove_action(button,StringName(action))
 	else:
 		Console.writerr("Action %s does not exist."%action)
 
 const unbind_button_help = "Unbinds the supplied button from all actions."
 static func unbind_button_cmd(button: String) -> void:
-	Inputs.remove_key_from_all_actions(button)
+	remove_key_from_all_actions(button)
 
 static func get_args_cmd() -> void:
 	Console.write(OS.get_cmdline_args())
@@ -1221,282 +646,119 @@ static func copy_cmd() -> void:
 	DisplayServer.clipboard_set(Console.get_text())
 	Console.write("Console text copied to clipboard.")
 
-const save_settings_help = "Saves settings to user data folder."
-const save_settings_aliases: PackedStringArray = ["save"]
-static func save_settings_cmd() -> void:
-	var err: Error = ProjectSettings.save_custom(Quack.legaming_patch_app_hack)
-	if err != OK:
-		Console.writerr("Failed to save settings. Got error %s."%error_string(err))
-	else:
-		Console.write("Saved settings in %s."%BBCode.set_color((Quack.SETTING_FILEPATH),Color.YELLOW))
-		# Prev, currently doesnt save to user data
-		#Console.write("Saved settings at %s."%BBCode.set_color((OS.get_user_data_dir()+"/"+Quack.SETTING_FILEPATH),Color.YELLOW))
-
-const quitsave_aliases: PackedStringArray = ["quits", "qs"]
-static func quitsave_cmd() -> void:
-	save_settings_cmd()
-	quit_cmd()
-	
-const save_editor_debug_only = true
-static func save_editor_cmd() -> void:
-	if !Quack.is_exported():
-		var err: Error = ProjectSettings.save()
-		if err != OK:
-			Console.writerr("Failed to save settings. Got error %s."%error_string(err))
-		else:
-			Console.write("Saved settings to %s."%BBCode.set_color("project.godot",Color.YELLOW))
-
 static func window_pos_cmd(x: int, y: int) -> void:
-	Quack.root.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
-	Quack.root.position = Vector2i(x,y)
+	var root := get_root()
+	root.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
+	root.position = Vector2i(x,y)
+
+static func console_pos_cmd(x: int = -1, y: int = -1) -> void:
+	if x < 0 or y < 0:
+		Console.write("Current console position is %s,%s."%[Console.position.x,Console.position.y])
+		return
+	Console.position = Vector2i(x,y)
 
 const breakpoint_debug_only = true
 static func breakpoint_cmd() -> void:
 	breakpoint
-
-static func freecam_cmd() -> void:
-	doesntwork()
-	#if !GameState.auth_worldstate:
-		#return Console.write("Can't run a freecam when a game isn't running.")
-	#var current_camera := Quack.get_current_camera()
-	#if current_camera is FreeCam:
-		#current_camera.queue_free()
-	#else:
-		#if current_camera:
-			#var euler := current_camera.global_transform.basis.get_euler()
-			#Quack.tree.current_scene.add_child(FreeCam.new(current_camera.global_transform.origin,Vector2(euler.x,euler.y)))
-		#else:
-			#Quack.tree.current_scene.add_child(FreeCam.new())
-
-static func controller_set_player_cmd(controller_idx: int, player_idx: int) -> void:
-	controller_idx = clampi(controller_idx-1,0,7)
-	player_idx = clampi(player_idx-1,0,7)
-	Console.write("Moving controller %s to control player %s."%[controller_idx+1,player_idx+1])
-	Inputs.move_splitscreen_controller(controller_idx,player_idx)
-
-static func register_splitscreen_actions_cmd(player_idx: int) -> void:
-	var idx: int = clampi(player_idx-1,1,7)
-	Console.write("Adding splitscreen actions for player %s."%(idx+1))
-	Inputs.register_actions_for_splitscreen_player(idx)
 
 const accumulate_inputs_aliases: PackedStringArray = ["accumulate_input","use_accumulated_inputs","use_accumulated_input"]
 static func accumulate_inputs_cmd(onoff: bool) -> void:
 	Input.set_use_accumulated_input(onoff)
 
 const restart_scene_auth_only = true
+const restart_scene_debug_only = true
 static func restart_scene_cmd() -> void:
-	var path := Quack.tree.current_scene.scene_file_path
+	var tree := get_tree()
+	var path := tree.current_scene.scene_file_path
 	if path.is_empty():
 		return Console.writerr("Can't restart scene when current scene does not come from a packed scene file.")
-	Network.reset_if_connected() # Might come back to bite me
 	Console.write("Restarting scene %s..."%path)
-	Quack.change_scene(path)
-
-const rocket_launcher_scene = preload("res://gameplay/item/rocket_launcher/rocket_launcher.tscn")
-const Weapon = preload("res://gameplay/item/shared/weapon.gd")
-const PlayerCharacter = preload("res://gameplay/player/player_character.gd")
-const OwnerID = preload("res://gameplay/owner_id.gd")
-const InventoryComponent = preload("res://gameplay/player/inventory_component.gd")
-const give_rocket_launcher_aliases: PackedStringArray = ["give_rl"]
-#const give_rocket_launcher_auth_only = true
-static func give_rocket_launcher_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, rocket_launcher_scene)
-
-const double_barrel_rl_scene = preload("res://gameplay/item/double_barrel_rl/double_barrel_rl.tscn")
-const give_double_barrel_rocket_launcher_aliases: PackedStringArray = ["give_db","give_double_barrel_rl","give_db_rl","give_double_barrel"]
-const give_double_barrel_rocket_launcher_auth_only = true
-static func give_double_barrel_rocket_launcher_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, double_barrel_rl_scene)
-
-const quad_rl_scene = preload("res://gameplay/item/quad_barrel_rl/quad_barrel_rl.tscn")
-const give_quad_barrel_rocket_launcher_aliases: PackedStringArray = ["give_quad_barrel_rl","give_quad_rocket","give_quad_rocket_launcher","give_quad_rl","give_4_rl"]
-const give_quad_barrel_rocket_launcher_auth_only = true
-static func give_quad_barrel_rocket_launcher_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, quad_rl_scene)
-
-const m16_scene = preload("res://gameplay/item/m16/m16.tscn")
-const give_m16_auth_only = true
-static func give_m16_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, m16_scene)
-
-const glocc_scene = preload("res://gameplay/item/glocc/glocc.tscn")
-#const give_glocc_auth_only = true
-const give_glocc_aliases: PackedStringArray = ["give_glock"]
-static func give_glocc_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, glocc_scene)
-
-const glocccc_scene = preload("res://gameplay/item/glocccc/glocccc.tscn")
-const give_glocccc_auth_only = true
-static func give_glocccc_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, glocccc_scene)
-
-const quickscope_scene = preload("res://gameplay/item/quickscope_sniper/quickscope_sniper.tscn")
-const give_quickscope_inator_aliases: PackedStringArray = ["give_quickscope","give_quickscoper","give_quickscope_gun","give_quickscope_sniper"]
-const give_quickscope_inator_auth_only = true
-static func give_quickscope_inator_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, quickscope_scene)
-
-const knife_scene = preload("res://gameplay/item/knife/knife.tscn")
-const give_knife_auth_only = true
-static func give_knife_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, knife_scene)
-
-const shotgun_scene = preload("res://gameplay/item/pump_shotgun/pump_shotgun.tscn")
-const give_shotgun_auth_only = true
-static func give_shotgun_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, shotgun_scene)
-
-const deagle_scene = preload("res://gameplay/item/deagle/deagle.tscn")
-const give_deagle_auth_only = true
-static func give_deagle_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, deagle_scene)
-
-static func get_player(id: int) -> Node:
-	if !Quack.tree.has_group(&"Player"):
-		Console.writerr("No player to give item to.")
-		return null
-	var player := MultiplayerSession.players.get(id) as MultiplayerSession.Player
-	if not player:
-		Console.writerr("No player %s."%id)
-		return null
-	var player_stringname := StringName(str(player.id))
-	if not Quack.tree.has_group(player_stringname):
-		Console.writerr("Player %s has no owned nodes."%player_stringname)
-		return null
-	for node in Quack.tree.get_nodes_in_group(player_stringname):
-		if node.is_in_group(&"Player"):
-			return node
-	Console.writerr("Player %s has no owned player nodes."%player_stringname)
-	return null
-
-const AmmoComponent = preload("res://gameplay/item/shared/ammo_component.gd")
-static func give_player_item(player: PlayerCharacter, item: Weapon) -> void:
-	if !InventoryComponent.component_list.has(player): return Console.writerr("Can't give %s to %s because they don't have an inventory component."%[item.name,player.name])
-	Quack.get_current_scene().add_child(item)
-	Console.write("Equipping %s..."%item.name)
-	var ic := InventoryComponent.component_list[player]
-	AmmoComponent.try_fill_mag(item)
-	ic.add_weapon(item)
-	item.reset_physics_interpolation.call_deferred()
-
-#static func free_node(node: Node) -> void:
-	#node.queue_free()
-
-static func try_give_player_item(id: int, scene: PackedScene) -> void:
-	var player := get_player(id)
-	if player == null: return
-	var item: Weapon = scene.instantiate() as Weapon
-	if player is PlayerCharacter:
-		give_player_item(player as PlayerCharacter,item)
-
-const spoon_scene = preload("res://gameplay/item/spoon/spoon.tscn")
-const give_spoon_auth_only = true
-static func give_spoon_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, spoon_scene)
-
-const spiker_scene = preload("res://gameplay/item/spiker/spiker.tscn")
-const give_spiker_auth_only = true
-static func give_spiker_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, spiker_scene)
-
-const smg_scene = preload("res://gameplay/item/smg/smg.tscn")
-const give_smg_auth_only = true
-static func give_smg_cmd(remote_sender_id: int) -> void:
-	try_give_player_item(remote_sender_id, smg_scene)
-
-#const GodotMovePlayer = preload("res://gameplay/player/godot_move_player.tscn")
-const TFMovePlayer = preload("res://gameplay/player/tf_move_player.tscn")
-const spawn_dummy_auth_only = true
-static func spawn_dummy_cmd() -> void:
-	if !Quack.tree.has_group(&"Player"): return Console.writerr("No player to spawn dummy above.")
-	var player := Quack.tree.get_first_node_in_group(&"Player")
-	if not player is Node3D: return Console.writerr("Player isn't a Node3D lmao")
-	var pos: Vector3 = (player as Node3D).global_position+Vector3(0,10,0)
-	Console.write("Spawning dummy at %s."%pos)
-	var dummy: PlayerCharacter = TFMovePlayer.instantiate() as PlayerCharacter
-	QuackMultiplayer.set_node_position_on_ready(dummy,pos)
-	dummy.ready.connect(dummy.force_update_transform)
-	dummy.reset_physics_interpolation.call_deferred()
-	Quack.get_current_scene().add_child(dummy)
-
-static var infinite_ammo: bool
-const infinite_ammo_help = "Gives every gun infinite ammo"
-const infinite_ammo_auth_only = true
-static func infinite_ammo_cmd(on: bool) -> void:
-	infinite_ammo = on
+	tree.change_scene_to_file(path)
 
 static func alias_cmd(new_alias: String, command: String) -> void:
-	if !Console.command_string_map.has(command):
+	@warning_ignore("static_called_on_instance")
+	var command_key := Console.get_command_key(command)
+	if !Console.command_string_map.has(command_key):
 		return Console.writerr("Can't add an alias for nonexistent command %s."%command)
-	if Console.command_string_map.has(new_alias):
-		return Console.writerr("Can't create %s as an alias since it already exists as a command alias for %s."%[new_alias,Console.command_string_map[new_alias].get_command_name()])
-	var command_info := Console.command_string_map[command]
-	Console.command_string_map[new_alias] = command_info
+	@warning_ignore("static_called_on_instance")
+	var alias_key := Console.get_command_key(new_alias)
+	if Console.command_string_map.has(alias_key):
+		return Console.writerr("Can't create %s as an alias since it already exists as a command alias for %s."%[new_alias,Console.get_command(alias_key).get_command_name()])
+	var command_info := Console.command_string_map[command_key]
+	Console.command_string_map[alias_key] = command_info
 	command_info.aliases.append(new_alias)
 
-const dump_environment_aliases: PackedStringArray = ["dump_env"]
-const dump_environment_debug_only = true
-static func dump_environment_cmd() -> void:
-	var env := Quack.root.world_3d.environment
-	if env:
-		for property in env.get_property_list():
-			if property.usage & PROPERTY_USAGE_EDITOR or property.usage < PROPERTY_USAGE_EDITOR or property.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
-				property.type = type_string(property.type)
-				if property.class_name == &"":
-					property.erase("class_name")
-				property.hint = " " + ByteUtils.to_binary_string(property.hint,false,29)
-				property.usage = ByteUtils.to_binary_string(property.usage,false,29)
-				await write_dict_stringkeyonly(property,1)
-				Console.writelns(1)
-	else:
-		return Console.writerr("No environment to dump.")
-	#if Quack.root.world_3d # alternative way of doing this
+# lmao
+static func run_line_cmd(line: String) -> void:
+	Console.execute_line(line)
 
-const dmg_num_scene = preload("res://interface/hud/damage_hud/damage_number.tscn")
-const DamageNumber = preload("res://interface/hud/damage_hud/damage_number.gd")
-const test_dmg_num_debug_only = true
-static func test_dmg_num_cmd(dmg: float) -> void:
-	var dmg_num: DamageNumber = dmg_num_scene.instantiate() as DamageNumber
-	var scene := Quack.get_current_scene()
-	var child := scene.get_children()[-1]
-	if child is Node3D:
-		dmg_num.follow_node = child
-	dmg_num.lifetime = 1.
-	dmg_num.damage = dmg
-	Quack.root.add_child(dmg_num)
-	dmg_num.reposition()
-	dmg_num.reset_physics_interpolation()
+# Not to be confused with Console.shortcuts, which refers to keyboard shortcuts
+# to execute commands. lmao.
+static var shortcuts: Array[Console.CommandInfo]
 
-const get_sensitivity_aliases: PackedStringArray = ["get_sens"]
-static func get_sensitivity_cmd() -> void:
+const add_shortcut_aliases: PackedStringArray = ["shortcut"]
+static func add_shortcut_cmd(new_shortcut: String, ...args) -> void:
 	@warning_ignore("static_called_on_instance")
-	Console.write("Sensitivity: %s"%Inputs.getsens())
+	var shortcut_key := Console.get_command_key(new_shortcut)
+	if Console.command_string_map.has(shortcut_key):
+		return Console.writerr("Can't create shortcut %s since it already exists as a command alias for %s."%[new_shortcut,Console.command_string_map[shortcut_key].get_command_name()])
+	var shortcut := Console.CommandInfo.new(run_line_cmd.bind(" ".join(args)),new_shortcut)
+	Console.command_string_map[shortcut_key] = shortcut
+	Console.commands.append(shortcut)
+	shortcuts.append(shortcut)
 
-#static func checkrl_cmd() -> void:
-	#var state := rocket_launcher_scene.get_state()
-	#for i in state.get_node_count():
-		#Console.write(state.get_node_type(i))
+static func re_add_shortcuts() -> void:
+	for shortcut in shortcuts:
+		Console.command_string_map[shortcut.get_command_key()] = shortcut
+		Console.commands.append(shortcut)
+
+const clear_shortcut_aliases: PackedStringArray = ["remove_shortcut"]
+static func clear_shortcut_cmd(shortcut: String) -> void:
+	@warning_ignore("static_called_on_instance")
+	var shortcut_key := Console.get_command_key(shortcut)
+	if Console.command_string_map.has(shortcut_key):
+		var command := Console.command_string_map[shortcut_key]
+		if command.callable.get_bound_arguments_count() > 0:
+			Console.command_string_map.erase(shortcut_key)
+			Console.commands.erase(command)
+			shortcuts.erase(command)
+			Console.write("Erasing shortcut '%s'."%shortcut)
+		else:
+			Console.writerr("'%s' is a built-in command, not a shortcut."%shortcut)
+	else:
+		Console.writerr("Shortcut '%s' does not exist."%shortcut)
+
+const clear_shortcuts_aliases: PackedStringArray = ["remove_shortcuts","clear_all_shortcuts","remove_all_shortcuts"]
+static func clear_shortcuts_cmd() -> void:
+	for shortcut in shortcuts:
+		clear_shortcut_cmd(shortcut.get_command_name())
+
+const get_shortcuts_aliases: PackedStringArray = ["print_shortcuts","get_all_shortcuts","print_all_shortcuts"]
+static func get_shortcuts_cmd() -> void:
+	for shortcut in shortcuts:
+		Console.write("Shortcut: %s\n\tExecutes: %s"%[BBCode.set_color(shortcut.get_command_name(),Color.CYAN),BBCode.set_color(shortcut.callable.get_bound_arguments()[0],Color.YELLOW)])
 
 static var step_by_step_physics: bool = false
 static var stepping_manually: bool = false
 const do_step_by_step_physics_debug_only = true
 static var was_interpolating: bool
 static func do_step_by_step_physics_cmd(on:bool) -> void:
+	var tree := get_tree()
 	if stepping_manually:
 		return Console.writerr("Can't toggle step by step while stepping manually")
 	elif step_by_step_physics == on:
 		return
 	step_by_step_physics = on
-	Quack.tree.paused = on
+	tree.paused = on
 	if on:
-		was_interpolating = Quack.tree.physics_interpolation
+		was_interpolating = tree.physics_interpolation
 	if !manual_step_interp:
 		if on:
-			Quack.tree.physics_interpolation = false
+			tree.physics_interpolation = false
 		else:
-			Quack.tree.physics_interpolation = was_interpolating
+			tree.physics_interpolation = was_interpolating
 	elif not on:
-		Quack.tree.physics_interpolation = was_interpolating
+		tree.physics_interpolation = was_interpolating
 
 static var manual_step_interp: bool = true
 const interp_during_manual_step_debug_only = true
@@ -1505,298 +767,26 @@ static func interp_during_manual_step_cmd(on: bool) -> void:
 
 const step_physics_debug_only = true
 static func step_physics_cmd() -> void:
+	var tree := get_tree()
 	if step_by_step_physics:
 		stepping_manually = true
-		await Quack.tree.physics_frame
-		Quack.tree.paused = false
-		await Quack.tree.physics_frame
-		Quack.tree.paused = true
+		await tree.physics_frame
+		tree.paused = false
+		await tree.physics_frame
+		tree.paused = true
 		stepping_manually = false
-
-const sens_convert_string_base = "Set your sens to ~%s to get the same sens as %s in "
-
-const csgo_yaw = .022
-const ow_yaw = .0066
-const convert_csgo_sens_aliases: PackedStringArray = ["convert_cs_sens","convert_cs2_sens"]
-static func convert_csgo_sens_cmd(sens: float) -> void:
-	convert_sens(sens,csgo_yaw,"CS:GO")
-
-const convert_ow_sens_aliases: PackedStringArray = ["convert_overwatch_sens"]
-static func convert_ow_sens_cmd(sens: float) -> void:
-	convert_sens(sens,ow_yaw,"Overwatch")
-
-static func convert_tf2_sens_cmd(sens: float) -> void:
-	convert_sens(sens,csgo_yaw,"TF2")
-
-static func convert_sens(sens: float, yaw: float, string: String) -> void:
-	Console.write((sens_convert_string_base+string+".")%[BBCode.set_color(str(100.*(yaw*sens)),Color.GREEN),sens])
-
-#const noclip_auth_only = true
-const NoclipComponent = preload("res://gameplay/player/noclip_component.gd")
-static func noclip_cmd(remote_sender_id: int) -> void:
-	var player := get_player(remote_sender_id)
-	if player and player is PlayerCharacter:
-		toggle_noclip(player as PlayerCharacter)
-
-static func toggle_noclip(player: PlayerCharacter) -> void:
-	if NoclipComponent.component_list.has(player):
-		NoclipComponent.component_list[player].queue_free()
-		toggle_component_modes(player,Node.PROCESS_MODE_INHERIT)
-	else:
-		player.add_child(NoclipComponent.new())
-		toggle_component_modes(player,Node.PROCESS_MODE_DISABLED)
-
-const GodotMoveComponent = preload("res://gameplay/player/godot_move_component.gd")
-const CrouchComponent = preload("res://gameplay/player/crouch_component.gd")
-const TFMoveComponent = preload("res://gameplay/player/tf_move_component.gd")
-static func toggle_component_modes(player: PlayerCharacter, process_mode: Node.ProcessMode) -> void:
-	if TFMoveComponent.component_list.has(player):
-		TFMoveComponent.component_list[player].set_process_mode(process_mode)
-	elif GodotMoveComponent.component_list.has(player):
-		GodotMoveComponent.component_list[player].set_process_mode(process_mode)
-	if CrouchComponent.component_list.has(player):
-		CrouchComponent.component_list[player].set_process_mode(process_mode)
-
-const NetworkPackets = preload("res://network/packets/packet.gd")
-const NetworkPacketTypes = NetworkPackets.PacketType
-const get_packet_types_debug_only = true
-const get_packet_types_aliases: PackedStringArray = ["print_packet_types","check_packet_types"]
-static func get_packet_types_cmd() -> void:
-	Console.write_in_color("\nServer --> Client packets:",Color.CYAN)
-	var i: int = 0
-	for type in NetworkPacketTypes.client_packets.type_list:
-		Console.write("%s\n%s\n"%[
-			NetworkPacketTypes.client_packets.debug_name_list[i],type
-		])
-		i += 1
-		await Console.await_if_out_of_time()
-	Console.write_in_color("Client --> Server packets:",Color.CYAN)
-	i = 0
-	for type in NetworkPacketTypes.server_packets.type_list:
-		Console.write("%s\n%s\n"%[
-			NetworkPacketTypes.server_packets.debug_name_list[i],type
-		])
-		i += 1
-		await Console.await_if_out_of_time()
-
-const reload_packet_types_debug_only = true
-static func reload_packet_types_cmd() -> void:
-	Console.write("Resetting packet types...")
-	NetworkPacketTypes.client_packets = Network.NetworkPackets.PacketTypeCollection.new()
-	NetworkPacketTypes.server_packets = Network.NetworkPackets.PacketTypeCollection.new()
-	NetworkPacketTypes.collection_list = [
-		NetworkPacketTypes.client_packets,
-		NetworkPacketTypes.server_packets
-	]
-	Console.write("Reloading packet types...")
-	NetworkPacketTypes.setup_packet_map()
-	Console.write("Packet types reloaded.")
-
-const PacketTracker = preload("res://network/packet_tracker.gd")
-const packet_tracker_filepath = "res://packet_dump.pckt"
-const track_packets_debug_only = true
-const track_packets_defer_launch_arg = true
-static var packet_tracker: PacketTracker
-static func track_packets_cmd() -> void:
-	if packet_tracker:
-		(Quack.get_mp() as SceneMultiplayer).peer_packet.disconnect(packet_tracker.add_packet)
-		Console.write("Saving %s packets and shutting down packet tracker."%packet_tracker.packets.size())
-		packet_tracker.save(packet_tracker_filepath)
-		packet_tracker = null
-	else:
-		Console.write("Starting up packet tracker...")
-		packet_tracker = PacketTracker.new(0)
-		(Quack.get_mp() as SceneMultiplayer).peer_packet.connect(packet_tracker.add_packet)
-
-const dump_packets_debug_only = true
-static func dump_packets_cmd() -> void:
-	if packet_tracker:
-		Console.write("Dumping %s packets."%packet_tracker.packets.size())
-		packet_tracker.save(packet_tracker_filepath)
-
-const check_packets_debug_only = true
-static func check_packets_cmd() -> void:
-	while NetworkPacketTypes.ready == false:
-		await Quack.tree.process_frame
-	for packet in PacketTracker.get_packets(packet_tracker_filepath):
-		var packet_type := NetworkPacketTypes.client_packets.type_list[packet[0]]
-		var decoded := packet_type.packet_decode(packet.slice(1))
-		Console.write(str(decoded))
-		if decoded is Network.NetworkPackets.WorldStatePacket:
-			var buffer := StreamPeerBitBuffer.decode(
-				(decoded as Network.NetworkPackets.WorldStatePacket).contents
-			)
-			Console.write(buffer)
-			Console.write("get_bools_as_array unimplemented in cpp")
-			Console.write(buffer.get_non_bools(false))
-		Console.writeln()
-
-const MultiplayerSession = preload("res://network/multiplayer/multiplayer_session.gd")
-const replay_packets_debug_only = true
-static func replay_packets_cmd() -> void:
-	Network.treat_as_non_auth = true
-	var packets := PacketTracker.get_packets(packet_tracker_filepath)
-	MultiplayerSession.add_local_client(1)
-	Console.write("Replaying %s packets..."%packets.size())
-	for packet in packets:
-		var packet_type := NetworkPacketTypes.client_packets.type_list[packet[0]]
-		var decoded := packet_type.packet_decode(packet.slice(1))
-		Console.write("Executing %s..."%[decoded])
-		decoded._execute(1)
-		match packet[0]:
-			1: # unless this gets changed this will be server info packet
-				# lmao
-				for i in 5:
-					await Quack.tree.process_frame
-			0: # unless this gets changed this will be worldstate packet
-				await Quack.tree.physics_frame
-	Console.write("All packets executed.")
-
-const delete_uid_debug_only = true
-const delete_uid_auth_only = true
-static func delete_uid_cmd(uid: int) -> void:
-	if Network.Serializer.uid_map.has(uid):
-		var node := Network.Serializer.uid_map[uid].owner
-		Console.write("Deleting node %s with UID %s..."%[
-			node.name,uid
-		])
-		node.queue_free()
-	else:
-		Console.writerr("Can't delete node with UID %s. UID isn't present."%uid)
 
 const spawn_scene_debug_only = true
 const spawn_scene_auth_only = true
-static func spawn_scene_cmd(scene_id: int) -> void:
-	if Quack.is_3D_scene():
-		if QuackMultiplayer.scenes.size() > scene_id and scene_id >= 0:
-			var scene := QuackMultiplayer.scenes[scene_id]
-			var node := scene.instantiate()
-			Console.write("Spawning scene %s (ID %s)..."%[
-				scene.resource_path,scene_id
-			])
-			Quack.get_current_scene().add_child(node)
+static func spawn_scene_cmd(scene_path: String) -> void:
+	var scene := load(scene_path)
+	if scene:
+		if scene is PackedScene:
+			get_root().add_child((scene as PackedScene).instantiate())
 		else:
-			Console.writerr("Scene ID %s is invalid."%scene_id)
+			Console.writerr("%s is not a PackedScene, and cannot be instantiated."%scene_path)
 	else:
-		Console.writerr("Can't spawn scene while not in a 3D scene.")
-
-const print_scenes_debug_only = true
-static func print_scenes_cmd() -> void:
-	var id: int = 0
-	for scene in QuackMultiplayer.scenes:
-		Console.write("%s [%s]"%[BBCode.set_color(scene.resource_path,Color.YELLOW),BBCode.set_color(str(id),Color.CYAN)])
-		id += 1
-		await Console.await_if_out_of_time()
-	
-
-const ThreadUtils = preload("res://utils/thread_utils.gd")
-const check_active_threads_aliases: PackedStringArray = ["get_active_threads","active_threads","view_active_threads","threads","get_threads","check_threads"]
-static func check_active_threads_cmd() -> void:
-	Console.write("%s active threads."%ThreadUtils.threads.size())
-	for i in ThreadUtils.threads.keys():
-		Console.write(i)
-		await Console.await_if_out_of_time()
-
-const get_num_active_threads_aliases: PackedStringArray = ['check_active_thread_count','get_active_thread_count','get_thread_count','num_threads']
-static func get_num_active_threads_cmd() -> void:
-	Console.write("%s active threads."%ThreadUtils.threads.size())
-
-const MultiplayerLevel = NetworkPackets.MultiplayerLevel
-const Compression = NetworkPackets.Compression
-const dump_replay_debug_only = true
-static func dump_replay_cmd() -> void:
-	if Network.is_server():
-		var scene := Quack.get_current_scene()
-		if scene is MultiplayerLevel:
-			ThreadUtils.add_thread((scene as MultiplayerLevel).history_saver.history.save)
-
-const Replay = MultiplayerLevel.Replay
-const REPLAY_FILEPATH = Replay.REPLAY_FILEPATH
-static func load_replay_cmd(filepath: String) -> void:
-	var files := DirAccess.get_files_at(REPLAY_FILEPATH)
-	if files.is_empty():
-		return Console.writerr("No replays available.")
-	var replay := Replay.load_from_file(REPLAY_FILEPATH+filepath)
-	if replay:
-		replay.play()
-		#await replay.finished # Wtf is this here for
-
-const load_replay_debug_debug_only = true
-static func load_replay_debug_cmd(filepath: String, allow_file_hash_mismatch := false) -> void:
-	var files := DirAccess.get_files_at(REPLAY_FILEPATH)
-	if files.is_empty():
-		return Console.writerr("No replays available.")
-	var replay := Replay.load_from_file(REPLAY_FILEPATH+filepath, allow_file_hash_mismatch)
-	if replay:
-		replay.play()
-
-static func load_last_replay_cmd() -> void:
-	var files := DirAccess.get_files_at(REPLAY_FILEPATH)
-	if files.is_empty():
-		return Console.writerr("No replays available.")
-	var fpath := files[-1]
-	Console.write("Opening %s..."%fpath)
-	var replay := Replay.load_from_file(REPLAY_FILEPATH+fpath)
-	if replay:
-		replay.play()
-
-static func get_replays_cmd() -> void:
-	for file in DirAccess.get_files_at(REPLAY_FILEPATH):
-		Console.colored_writevar(file)
-
-static func open_replay_folder_cmd() -> void:
-	var err := OS.shell_show_in_file_manager(ProjectSettings.globalize_path(REPLAY_FILEPATH))
-	if err != OK:
-		Console.push_err("Couldn't open replay folder. Got error %s."%[error_string(err)])
-
-const print_in_packets_debug_only = true
-static func print_in_packets_cmd() -> void:
-	var newval := !NetworkPackets.print_in_packets
-	NetworkPackets.print_in_packets = newval
-	Console.write("Packets received will now be printed." if newval else "Packets received will no longer be printed.")
-
-const print_out_packets_debug_only = true
-static func print_out_packets_cmd() -> void:
-	var newval := !NetworkPackets.print_out_packets
-	NetworkPackets.print_out_packets = newval
-	Console.write("Packets sent will now be printed." if newval else "Packets sent will no longer be printed.")
-
-const print_packets_debug_only = true
-static func print_packets_cmd() -> void:
-	var in_p := NetworkPackets.print_in_packets
-	var out_p := NetworkPackets.print_out_packets
-	if in_p == out_p and in_p: # Both in and out are being printed, turn them off
-		NetworkPackets.print_in_packets = false
-		NetworkPackets.print_out_packets = false
-		Console.write("Packets will no longer be printed.")
-	else: # At least one is not being printed, ensure both on
-		NetworkPackets.print_in_packets = true
-		NetworkPackets.print_out_packets = true
-		Console.write("Packets will now be printed.")
-
-const test_debug_only = true
-static func test_cmd() -> void:
-	if Network.pub_ipv4.is_empty():
-		await Network.ConnectivityTester.get_public_ip()
-	if NetDebug.lag_faker:
-		NetDebug.stop_lag_faker()
-	NetDebug.start_lag_faker(Network.pub_ipv4,8000)
-	var lf := NetDebug.lag_faker
-	var vc := lf.proxy.vclient
-	var ip := Network.pub_ipv4
-	var pckt := PackedByteArray([69,69,69])
-	var port := 8000
-	lf.proxy.vserver.bind_to("*",port)
-	print_in_packets_on_receive_cmd()
-	print_out_packets_on_send_cmd()
-	for i in 65535:
-		var err := vc.target(ip,i)
-		if err != OK:
-			Console.push_err(error_string(err))
-		else:
-			Console.colored_writevar(vc.target_port)
-		lf.out_queue.add(NetDebug.Packet.new(pckt,Time.get_ticks_usec()))
-		await Quack.tree.process_frame
+		Console.writerr("%s does not exist."%scene_path)
 
 const get_undocumented_commands_debug_only = true
 static func get_undocumented_commands_cmd() -> void:
@@ -1813,26 +803,14 @@ static func console_force_native_cmd(on: bool = true) -> void:
 	if was_visible:
 		Console.activate()
 
-const VariableZoomCamera = preload("res://gameplay/player/variable_zoom_camera.gd")
 static func fov_cmd(fov := 0.) -> void:
 	if fov >= 1.0 and fov <= 179.:
-		ProjectSettings.set_setting(VariableZoomCamera.CAMERA_FOV_SETTING,fov)
+		get_root().get_camera_3d().set_fov(fov)
 	else:
-		Console.write("Current horizontal camera FOV: %s."%[Settings.get_setting_safe(VariableZoomCamera.CAMERA_FOV_SETTING,103.)])
-
-const print_multiplayer_session_debug_only = true
-static func print_multiplayer_session_cmd() -> void:
-	Console.cwritenl(
-		MultiplayerSession.clients,
-		MultiplayerSession.players,
-		MultiplayerSession.local_client,
-		MultiplayerSession.max_players,
-		MultiplayerSession.max_spectators
-	)
+		Console.write("Current horizontal camera FOV: %s."%get_root().get_camera_3d().get_fov())
 
 const controller_test_debug_only = true
 const controller_test_aliases: PackedStringArray = ["c_test"]
-
 static func controller_test_cmd() -> void:
 	Console.write(Input.get_connected_joypads())
 	for i in Input.get_connected_joypads():
@@ -1841,102 +819,19 @@ static func controller_test_cmd() -> void:
 		Console.write('info	',Input.get_joy_info(i))
 		Console.write('name	',Input.get_joy_name(i))
 
-const num_users_debug_only = true
-static func num_users_cmd(users: int = -1) -> void:
-	if users == -1:
-		Console.write("Num users:",Quack.num_users)
-	else:
-		Quack.num_users = clampi(users,1,8)
-		Console.write("Setting num users to",Quack.num_users)
-
-# This should be renamed to StringifyComponent3D or some shit
-const StringifyComponent = preload("res://utils/stringify_component.gd")
-const StringifyComponentScene = preload("res://utils/stringify_component.tscn")
-const stringify_debug_only = true
-static func stringify_cmd(path: String, update_rate: float = 0., physics: bool = true, process: bool = false, to_str: bool = false, offset: float = 64.) -> void:
-	if path.is_empty():
-		return
-	var nodepath := NodePath(path)
-	if Quack.root.has_node(nodepath):
-		var stringify_component: StringifyComponent = StringifyComponentScene.instantiate() as StringifyComponent
-		stringify_component.update_rate = update_rate
-		stringify_component.physics = physics
-		stringify_component.process = process
-		stringify_component.to_str = to_str
-		stringify_component.offset.y = offset
-		var node: Node = Quack.root.get_node(nodepath)
-		if node is Node3D:
-			Console.write("Adding stringify component to %s."%path)
-			node.add_child(stringify_component)
-		else:
-			Console.writerr("%s is not a 3D node."%path)
-	else:
-		Console.writerr("Path %s does not exist."%path)
-
 const print_tree_debug_only = true
 static func print_tree_cmd(pretty: bool = true) -> void:
-	Console.write(Quack.root.get_tree_string_pretty() if pretty else Quack.root.get_tree_string())
+	Console.write(get_root().get_tree_string_pretty() if pretty else get_root().get_tree_string())
 
 const print_focus_debug_only = true
 static func print_focus_cmd() -> void:
-	var focus_owner := Quack.root.gui_get_focus_owner()
+	var focus_owner := get_root().gui_get_focus_owner()
 	Console.write(focus_owner.get_path() as String if focus_owner else "No node is currently focused")
 
+const physics_interpolation_aliases: PackedStringArray = ["physics_interp","phys_interp","interp","phys_interpolation"]
 static func physics_interpolation_cmd(onoff: bool = true) -> void:
-	Quack.tree.physics_interpolation = onoff
+	get_tree().set_physics_interpolation_enabled(onoff)
 	Console.write("Setting physics interpolation to %s."%onoff)
-
-const get_serialized_count_debug_only = true
-static func get_serialized_count_cmd() -> void:
-	Console.write("Number of serialized nodes in scene: %s"%Quack.Network.Serializer.component_list.size())
-
-static func set_frame_cmd(num: int) -> void:
-	if Replay.replay_interface:
-		Replay.replay_interface.go_to_frame(clampi(num,0,Replay.replay_interface.replay.size))
-
-static func get_frame_cmd() -> void:
-	if Replay.replay_interface:
-		Console.write("Current frame is %s."%Replay.replay_interface.replay.current_frame_idx)
-
-static func get_replay_length_cmd() -> void:
-	if Replay.replay_interface:
-		var replay := Replay.replay_interface.replay
-		Console.write("Replay is %ss long (%s frames)."%[
-			(1./replay.tickrate)*float(replay.size),replay.size
-		])
-
-const set_deadzones_aliases: PackedStringArray = ["deadzones","set_deadzone","deadzone"]
-static func set_deadzones_cmd(deadzone: float = .01, player_idx: int = 1, right_stick: bool = true) -> void:
-	player_idx = clampi(player_idx-1,0,7)
-	var suffix: String = "_%s"%player_idx if player_idx else ""
-	var inputs: PackedStringArray = [Inputs.right,Inputs.left,Inputs.forward,Inputs.back] if not right_stick else ["analog_look_up", "analog_look_down", "analog_look_left", "analog_look_right"]
-	for input in inputs:
-		InputMap.action_set_deadzone(input+suffix,deadzone)
-
-const get_deadzones_aliases: PackedStringArray = ["get_deadzone"]
-static func get_deadzones_cmd(player_idx: int = 1, right_stick: bool = true) -> void:
-	player_idx = clampi(player_idx-1,0,7)
-	var suffix: String = "_%s"%player_idx if player_idx else ""
-	var inputs: PackedStringArray = [Inputs.right,Inputs.left,Inputs.forward,Inputs.back] if not right_stick else ["analog_look_up", "analog_look_down", "analog_look_left", "analog_look_right"]
-	for input in inputs:
-		Console.write("Player %s %s:"%[player_idx+1,input.trim_prefix("analog_")])
-		Console.cwrite(InputMap.action_get_deadzone(input+suffix))
-
-static func clear_collision_shapes_cmd() -> void:
-	for node in Quack.tree.get_nodes_in_group(&"Debug Collision Shapes"):
-		node.queue_free()
-
-static func get_connected_clients_cmd() -> void:
-	for id in MultiplayerSession.clients:
-		Console.cwrite(MultiplayerSession.clients[id])
-
-static func set_perfoverlay_client_cmd(id: int) -> void:
-	if perf_overlay and MultiplayerSession.clients.has(id):
-		perf_overlay.client = MultiplayerSession.clients[id]
-
-static func set_perfoverlay_last_client_cmd() -> void:
-	if perf_overlay and not MultiplayerSession.clients.is_empty():
-		perf_overlay.client = MultiplayerSession.clients.values()[-1] as MultiplayerSession.Client
 
 static func affinity_cmd(affinity: int) -> void:
 	if not OS.has_feature("windows"): return Console.writerr("Assigning affinity isn't supported on anything but Windows.")
@@ -1956,50 +851,368 @@ static func affinity_cmd(affinity: int) -> void:
 
 static func priority_cmd(priority: String) -> void:
 	if not OS.has_feature("windows"): return Console.writerr("Assigning affinity isn't supported on anything but Windows.")
-	#var bruh := []
-	var execute := OS.execute(
-		" powershell.exe",
-		[
-			"(Get-Process -Id %s).PriorityClass = %s"%[
+	priority = priority.remove_chars("\"' _").to_lower()
+	var realtime := false
+	match priority:
+		"low":
+			priority = "64"
+		"belownormal":
+			priority = "16384"
+		"normal":
+			priority = "32"
+		"abovenormal":
+			priority = "32768"
+		"high":
+			priority = "128"
+		"realtime":
+			priority = "256"
+			realtime = true
+	
+	var prio_string := "(Get-Process -Id %s).PriorityClass = %s"%[
 				OS.get_process_id(),priority
 			]
+	#var bruh := []
+	var execute := OS.execute(
+		"powershell.exe",
+		[
+			"Start-Process powershell -Verb RunAs '%s'"%prio_string if realtime else prio_string,
 		],
-		#bruh,true,true
-	)
-	Console.write("Result code %s."%execute)
-	#Console.cwrite(bruh)
+		#bruh,true,aunch_arg = true
+static func host_cmd() -> void:
+	var menu := get_main_menu()
+	if menu:
+		menu._on_host_pressed()
 
+const play_debug_only = true
+static func play_cmd(scene: String = "res://game/game.tscn") -> void:
+	var menu := get_main_menu()
+	if menu:
+		menu.peer.close()
+		menu.peer = OfflineMultiplayerPeer.new()
+		menu.start_game(scene)
+
+static func get_main_menu() -> Node:
+	return get_root().get_node_or_null(^"Main/Menu")
+
+const NetworkDebugger = preload("res://utilities/network_debugger.gd")
+
+#const connect_defer_launch_arg = true
+static func connect_cmd(ip: String = "localhost") -> void:
+	var menu := get_main_menu()
+	if menu:
+		menu.ip_address.text = ip
+		menu._on_connect_pressed()
+	else:
+		Console.writerr("Couldn't connect to %s (not currently at the main menu)."%ip)
+
+const connect_debug_debug_only = true
+static func connect_debug_cmd(ip: String = "localhost") -> void:
+	var menu := get_main_menu()
+	if not menu: return
+	NetworkDebugger.start_lag_faker(ip)
+	var lag_faker := NetworkDebugger.lag_faker
+	var err := lag_faker.connect_to_server(ip,7777)
+	if err != OK:
+		Console.writerr("Connecting to %s:%s got error %s."%[ip,7777,error_string(err)])
+	else:
+		var peer := ENetMultiplayerPeer.new()
+		menu.peer.close()
+		menu.peer = peer
+		err = lag_faker.connect_enet_peer(peer)
+		if err != OK:
+			Console.writerr("Connecting to %s:%s got error %s."%[ip,7777,error_string(err)])
+		else:
+			menu.start_game()
+
+const fake_lag_debug_only = true
+static func fake_lag_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.set_min_latency(int(amount * 1_000.))
+
+const fake_jitter_debug_only = true
+static func fake_jitter_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.set_jitter(int(amount * 1_000.))
+	lag_faker.set_jitter_variance(1.)
+
+const fake_loss_debug_only = true
+static func fake_loss_cmd(frequency: int) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.set_loss(frequency)
+
+const fake_lag_client_debug_only = true
+static func fake_lag_client_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.client_params.fake_min_latency_usec = int(amount * 1_000.)
+
+const fake_lag_server_debug_only = true
+static func fake_lag_server_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.server_params.fake_min_latency_usec = int(amount * 1_000.)
+
+const fake_jitter_client_debug_only = true
+static func fake_jitter_client_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.client_params.fake_jitter_usec = int(amount * 1_000.)
+
+const fake_jitter_server_debug_only = true
+static func fake_jitter_server_cmd(amount: float) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.server_params.fake_jitter_usec = int(amount * 1_000.)
+
+const packet_loss_curve_path = "res://Utilities/Packet Loss Sin Curve.tres"
+
+const use_packet_loss_curve_debug_only = true
+static func use_packet_loss_curve_cmd() -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	lag_faker.set_loss_curve(packet_loss_curve_path)
+
+const use_packet_jitter_curve_debug_only = true
+static func use_packet_jitter_curve_cmd() -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	lag_faker.set_jitter_curve(packet_loss_curve_path)
+
+const fake_loss_client_debug_only = true
+static func fake_loss_client_cmd(frequency: int) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.client_params.fake_loss = frequency
+
+const fake_loss_server_debug_only = true
+static func fake_loss_server_cmd(frequency: int) -> void:
+	var lag_faker := NetworkDebugger.lag_faker
+	if !lag_faker: return Console.writerr("Lag faker isn't running.")
+	
+	lag_faker.server_params.fake_loss = frequency
+
+static func disconnect_cmd() -> void:
+	var game := Game.instance
+	if game: game.return_to_menu()
+
+# Does nothing, but allows a remote player to print a string to the host's console.
+@warning_ignore("unused_parameter")
+static func print_msg_cmd(remote_sender_id: int, msg: String) -> void:
+	pass
+
+const PerfOverlay = preload("res://utilities/perf_overlay/perf_overlay.tscn")
+static var perf_overlay: CanvasLayer
+
+const performance_overlay_aliases: PackedStringArray = ["perf_overlay"]
+static func performance_overlay_cmd() -> void:
+	if not perf_overlay:
+		perf_overlay = (PerfOverlay.instantiate() as CanvasLayer)
+		get_root().add_child(perf_overlay)
+		update_performance_overlay_viewports_cmd()
+	else:
+		perf_overlay.queue_free(); perf_overlay = null
+
+const debug_menu_debug_only = true
+static func debug_menu_cmd() -> void:
+	if not InputMap.has_action(&"cycle_debug_menu"):
+		InputMap.add_action(&"cycle_debug_menu")
+	var cycle_action := InputEventAction.new()
+	cycle_action.action = &"cycle_debug_menu"
+	cycle_action.pressed = true
+	Input.parse_input_event(cycle_action)
+
+static func add_viewports(node: Node) -> void:
+	for child in node.get_children():
+		if child is Viewport:
+			if not perf_overlay.measured_rids.has(child.get_viewport_rid()):
+				Console.cwrite("Adding viewport",child)
+				perf_overlay.add_viewport(child)
+		if child.get_child_count() > 0:
+			add_viewports(child)
+
+const update_performance_overlay_viewports_aliases: PackedStringArray = ["update_perf_overlay_viewports"]
+static func update_performance_overlay_viewports_cmd() -> void:
+	if perf_overlay:
+		for node in perf_overlay.root.get_children():
+			add_viewports(node)
+	else:
+		Console.write("Performance overlay is currently not active.")
+
+const execute_aliases: PackedStringArray = ["exec"]
+static func execute_cmd(path: String) -> void:
+	var file := FileAccess.get_file_as_string(path)
+	var err := FileAccess.get_open_error()
+	if err != OK:
+		return Console.writerr("Got error %s attempting to open file '%s'."%[error_string(err),path])
+	# BUG! Breaks comments.
+	file = file.replacen("\n",";")
+	@warning_ignore("static_called_on_instance")
+	var commands := Console.get_sub_commands(file)
+	for command in commands:
+		Console.execute_command(command)
+
+static func print_file_cmd(path: String, parse_commands := false) -> void:
+	var file := FileAccess.get_file_as_string(path)
+	var err := FileAccess.get_open_error()
+	if err != OK:
+		return Console.writerr("Got error %s attempting to open file '%s'."%[error_string(err),path])
+	if parse_commands:
+		file = file.replacen("\n",";")
+		@warning_ignore("static_called_on_instance")
+		var commands := Console.get_sub_commands(file)
+		file = ""
+		var i := 1
+		for command in commands:
+			file += BBCode.set_color("[%s] "%i,Color.GREEN)
+			var is_cmd := true
+			# NOTE this set of lines is dumb as rocks, enclosing each arg in the same
+			# color repeatedly and also adding an extra space at the end
+			for string in command:
+				file += BBCode.set_color(string,Color.CYAN if is_cmd else Color.ORANGE) + " "
+				is_cmd = false
+			file += "\n"
+			i += 1
+		Console.write_in_color(file,Color.CYAN)
+	else:
+		Console.write_in_color(file,Color.YELLOW)
+
+const mouse_sensitivity_aliases: PackedStringArray = ["sens","sensitivity","m_sens","m_sensitivity","mouse_sens"]
+static func mouse_sensitivity_cmd(sensitivity := -1.) -> void:
+	if sensitivity <= 0.:
+		Console.cwrite("Current mouse sensitivity:",InputManager.BASE_MOUSE_SENSITIVITY)
+	else:
+		InputManager.BASE_MOUSE_SENSITIVITY = sensitivity
+
+const controller_sensitivity_aliases: PackedStringArray = ["c_sens","c_sensitivity","controller_sens"]
+static func controller_sensitivity_cmd(sensitivity := -1.) -> void:
+	if sensitivity <= 0.:
+		Console.cwrite("Current controller sensitivity:",InputManager.BASE_CONTROLLER_SENSITIVITY)
+	else:
+		InputManager.BASE_CONTROLLER_SENSITIVITY = sensitivity
+
+const spawn_entity_auth_only = true
+const spawn_entity_debug_only = true
+static func spawn_entity_cmd(static_entity_name: StringName, owner_peer_id := 1, pos_override: bool = false, pos := Vector3.ZERO, rot := Vector3.ZERO) -> void:
+	EntitySpawner.spawn_entity_lmao(static_entity_name,owner_peer_id,0,pos_override,pos,rot)
+
+const get_entity_types_debug_only = true
+static func get_entity_types_cmd() -> void:
+	for string_id in (Game.get_service("Entities") as Entities).entity_registry._string_ids_to_uids:
+		Console.cwrite(string_id)
+
+const print_aliases: PackedStringArray = ["write","echo"]
+static func print_cmd(...args) -> void:
+	for arg in args:
+		Console.write(arg)
+
+# Misleading name lmao
+const print_rich_aliases: PackedStringArray = ["write_rich","echo_rich"]
+static func print_rich_cmd(...args) -> void:
+	for arg in args:
+		Console.cwrite(arg)
+
+const get_profiled_functions_debug_only = true
 static func get_profiled_functions_cmd(physics := true) -> void:
-	(Quack.tree.physics_frame if physics else Quack.tree.process_frame).connect(print_profilers,CONNECT_DEFERRED|CONNECT_ONE_SHOT)
+	var tree := get_tree()
+	(tree.physics_frame if physics else tree.process_frame).connect(print_profilers,CONNECT_DEFERRED|CONNECT_ONE_SHOT)
 
 static func print_profilers() -> void:
-	for profiler:Quack.Profiler in Quack.Profiler.profilers.values():
+	for profiler:Profiler in Profiler.profilers.values():
 		Console.cwrite(profiler)
 
+const get_profiled_functions_verbose_debug_only = true
 static func get_profiled_functions_verbose_cmd(physics := true) -> void:
-	(Quack.tree.physics_frame if physics else Quack.tree.process_frame).connect(print_profilers_verbose,CONNECT_DEFERRED|CONNECT_ONE_SHOT)
+	var tree := get_tree()
+	(tree.physics_frame if physics else tree.process_frame).connect(print_profilers_verbose,CONNECT_DEFERRED|CONNECT_ONE_SHOT)
 
 static func print_profilers_verbose() -> void:
-	for profiler:Quack.Profiler in Quack.Profiler.profilers.values():
+	for profiler:Profiler in Profiler.profilers.values():
 		Console.cwrite(profiler,profiler.get_times())
 
-const dump_codegen_debug_only = true
-static func dump_codegen_cmd(id: int = -1, copy := false) -> void:
-	print()
-	var src: String = ""
-	if id == -1 or NetworkedNode.types.size() <= id:
-		for script:GDScript in NetworkedNode.types.values():
-			src += script.source_code
-			for i in 5:
-				src += "\n"
-		print(src)
+const get_profiled_function_debug_only = true
+static func get_profiled_function_cmd(function: String, physics := true) -> void:
+	var tree := get_tree()
+	(tree.physics_frame if physics else tree.process_frame).connect(print_profiled_function.bind(function,false),CONNECT_DEFERRED|CONNECT_ONE_SHOT)
+
+static func print_profiled_function(function: StringName, verbose: bool) -> void:
+	if Profiler.profilers.has(function):
+		if verbose:
+			var profiler := Profiler.profilers[function]
+			Console.cwrite(profiler,profiler.get_times())
+		else:
+			Console.cwrite(Profiler.profilers[function])
 	else:
-		src = (NetworkedNode.types.values()[id] as GDScript).source_code
-		print(src)
-		for i in 5:
-			print()
-	if copy:
-		DisplayServer.clipboard_set(src)
+		Console.writerr("Function %s is not being profiled."%function)
+
+const Splitscreen = preload("res://splitscreen/splitscreen.gd")
+
+const get_profiled_function_verbose_debug_only = true
+static func get_profiled_function_verbose_cmd(function: String, physics := true) -> void:
+	var tree := get_tree()
+	(tree.physics_frame if physics else tree.process_frame).connect(print_profiled_function.bind(function,true),CONNECT_DEFERRED|CONNECT_ONE_SHOT)
+
+static var override_random_seed := false
+const override_random_seed_debug_only = true
+static func override_random_seed_cmd(onoff := true) -> void:
+	Console.write("Turning random seed override %s"%("On" if onoff else "Off"))
+	override_random_seed = onoff
+
+static var seed_override := 0
+const seed_override_debug_only = true
+static func seed_override_cmd(override := 0) -> void:
+	Console.cwrite("Seed override is now",override)
+	seed_override = override
+
+const randomize_seed_override_debug_only = true
+static func randomize_seed_override_cmd() -> void:
+	seed_override_cmd(randi())
+
+static func noclip_cmd() -> void:
+	var game := Game.instance
+	if game:
+		var players := game.get_node("Players") as Players
+		if players:
+			var player := players.get_player_by_id(players.multiplayer.get_unique_id())
+			if player:
+				if player.player_controller:
+					if player.player_controller.body:
+						player.player_controller.body.mover.noclip = !player.player_controller.body.mover.noclip
+
+const set_num_local_players_aliases: PackedStringArray = ["set_number_of_local_players","num_users","set_num_users","set_number_of_users","local_players"]
+static func set_num_local_players_cmd(local_players := 0) -> void:
+	if local_players <= 0:
+		Console.write("Current number of local players: %s."%Splitscreen.num_local_players)
+		return
+	Splitscreen.num_local_players = clampi(local_players,1,8)
+
+# Maybe make this a static var? idk it probably doesnt matter. but would this
+# bus ever get reordered? who knows lmao
+static func get_master_volume_bus_idx() -> int:
+	return AudioServer.get_bus_index(&"Master")
+
+const MASTER_VOLUME_SETTING = "audio/general/master_volume"
+static func set_volume(volume: float) -> void:
+	AudioServer.set_bus_volume_linear(get_master_volume_bus_idx(),volume)
+	ProjectSettings.set_setting(MASTER_VOLUME_SETTING,volume)
+
+const set_volume_help = "Sets the game's master volume as a factor of 1."
+const set_volume_aliases: PackedStringArray = ["set_volume","master_volume","set_master_volume","get_volume","get_master_volume"]
+static func volume_cmd(scale: float = -1.) -> void:
+	if scale == -1.:
+		Console.write("Volume is currently %s%."%snappedf(100.*ProjectSettings.get_setting(MASTER_VOLUME_SETTING,1.),.001))
+		return
+	set_volume(scale)
 
 const test_bit_buffer_debug_only = true
 static func test_bit_buffer_cmd() -> void:
@@ -2076,4 +1289,3 @@ static func test_export_reimport(bitbuffer: StreamPeerBitBuffer) -> void:
 	bitbuffer.import(bytes)
 	Console.cwrite(bitbuffer.get_size(), bitbuffer.bool_position, bitbuffer.bool_bytes, bitbuffer.get_var_pos(), bitbuffer.get_position())
 	Console.get_assertfail_msg(bytes.slice(4) == bitbuffer.data_array,"fuck da test failed! exported bytes != reimported bytes",true)
-	#Console.cwrite(bytes.slice(4))

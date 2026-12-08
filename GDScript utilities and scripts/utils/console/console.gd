@@ -1,11 +1,20 @@
 extends Window
 
-const TimeUtils = Quack.TimeUtils
-const BBCode = preload("res://utils/bbcode.gd")
-const RemoteCommand = preload("res://network/packets/packet.gd").RemoteConsoleCommandPacket
+@warning_ignore("shadowed_variable_base_class")
+func get_or_create_setting(name: String, default_value: Variant = null) -> Variant:
+	if ProjectSettings.has_setting(name):
+		return ProjectSettings.get_setting(name,default_value)
+	else:
+		ProjectSettings.set_setting(name,default_value)
+		return default_value
 
-const console_commands_script: GDScript = preload("res://utils/console/console_commands.gd")
-const CONSOLE_SETTINGS_PATH = "quack/console/"
+func defer_to_next_frame(callable: Callable) -> void:
+	get_tree().process_frame.connect(callable,CONNECT_ONE_SHOT)
+
+const BBCode = preload("res://utilities/console/bbcode.gd")
+
+const console_commands_script: GDScript = preload("res://utilities/console/console_commands.gd")
+const CONSOLE_SETTINGS_PATH = "developer_console/"
 const CONSOLE_TRANSPARENCY_SETTING_PATH = CONSOLE_SETTINGS_PATH+"transparency"
 const CONSOLE_TEXT_MAX_FRAME_DURATION_BEFORE_DEFERRMENT_SETTING_PATH = CONSOLE_SETTINGS_PATH+"text_max_frame_duration_before_deferrment"
 const CONSOLE_SHORTCUTS_PATH = CONSOLE_SETTINGS_PATH+"shortcuts"
@@ -17,7 +26,7 @@ const warn_color: Color = Color.YELLOW
 var err_bbcode: String = err_color.to_html(false)
 var warn_bbcode: String = warn_color.to_html(false)
 
-var defer_readout_writes: bool = Quack.Settings.get_setting_safe(CONSOLE_SETTINGS_PATH+"defer_readout_writes",false) as bool
+var defer_readout_writes: bool = get_or_create_setting(CONSOLE_SETTINGS_PATH+"defer_readout_writes",false) as bool
 
 ## Input action string to check for to toggle popping up the console.
 const toggle := &"ui_console"
@@ -58,20 +67,41 @@ var history: PackedStringArray = setup_history()
 var hist_empty: bool
 
 var command_string_map: Dictionary[String,CommandInfo]
+# Only used in commands script. Maybe get rid of this and make console commands
+# construct a command list themselves?
 var commands: Array[CommandInfo]
 
-var text_max_frame_duration_before_deferrment: float = Quack.Settings.get_setting_safe(CONSOLE_TEXT_MAX_FRAME_DURATION_BEFORE_DEFERRMENT_SETTING_PATH,0.1)
+var text_max_frame_duration_before_deferrment: float = get_or_create_setting(CONSOLE_TEXT_MAX_FRAME_DURATION_BEFORE_DEFERRMENT_SETTING_PATH,0.1)
+
+const unicode_underscore = 95
 
 static func setup_history() -> PackedStringArray:
 	var hist: PackedStringArray = []
 	hist.resize(HISTORY_MAX_SIZE)
 	return hist
 
-const ProcessPriorities = Quack.ProcessPriorities
-func _init():
+const PROCESS_PRIORITY_SINGLETON = -1
+
+var time: int = 0
+func update_time() -> void:
+	time = Time.get_ticks_usec()
+
+func get_command(command_string: String) -> CommandInfo:
+	return command_string_map.get(command_string.remove_char(unicode_underscore),null)
+
+func _init() -> void:
+	set_disable_3d(true)
+	if not InputMap.has_action(toggle):
+		writerr.call_deferred("Input action ui_console does not exist in ProjectSettings. Action temporarily added and bound to ` (~) key. Consider adding ui_console to the project's InputMap!")
+		InputMap.add_action(toggle)
+		var event := InputEventKey.new()
+		event.set_physical_keycode(KEY_QUOTELEFT)
+		InputMap.action_add_event(toggle,event)
 	if DisplayServer.get_name() == "headless":
 		start_stdin_thread()
-	ProcessPriorities.set_singleton(self)
+	(Engine.get_main_loop() as SceneTree).process_frame.connect(update_time)
+	process_priority = PROCESS_PRIORITY_SINGLETON
+	process_physics_priority = PROCESS_PRIORITY_SINGLETON
 	setup_transparency()
 	parse_commands()
 	
@@ -90,7 +120,6 @@ func _init():
 		cmdline_args = cmdline_args.slice(2)
 	write_args("Command line args (does not include args consumed by the engine)",cmdline_args)
 	write_args("User command line args",cmdline_user_args)
-	# slice at 1 so the scene path 'argument' isn't passed.
 	execute_args.bind(cmdline_args).call_deferred()
 	execute_args.bind(cmdline_user_args).call_deferred()
 
@@ -146,18 +175,18 @@ func write_arg_not_found(arg: String, idx: int) -> int:
 	return idx+1
 
 func execute_cmdline_arg(idx: int, cmdline_args: PackedStringArray) -> int:
-	var command_string: String = cmdline_args[idx]
+	var input_string: String = cmdline_args[idx]
 	var command_name: String
-	var arg_separator_idx := command_string.findn("=")
-	command_name = command_string if arg_separator_idx == -1 else command_string.substr(0,arg_separator_idx)
-	var command_info: CommandInfo = command_string_map.get(command_name)
+	var arg_separator_idx := input_string.findn("=")
+	command_name = input_string if arg_separator_idx == -1 else input_string.substr(0,arg_separator_idx)
+	var command_info: CommandInfo = get_command(command_name)
 	# if the command line argument doesn't match a console command,
 	if !command_info:
-		return write_arg_not_found(command_string,idx)
+		return write_arg_not_found(command_name,idx)
 	
-	assert(command_string_map[cmdline_args[idx].split("=")[0]] == command_info,"argument %s which matches command %s != inputted command %s."%[cmdline_args[idx],command_string_map[cmdline_args[idx].split("=")[0]],command_info])
+	assert(command_string_map[get_command_key(cmdline_args[idx].split("=")[0])] == command_info,"argument %s which matches command %s != inputted command %s."%[cmdline_args[idx],command_string_map[get_command_key(cmdline_args[idx].split("=")[0])],command_info])
 	
-	var args: PackedStringArray = get_sub_commands(command_string.substr(arg_separator_idx+1),",")[0] if arg_separator_idx > -1 else ([] as PackedStringArray)
+	var args: PackedStringArray = get_sub_commands(input_string.substr(arg_separator_idx+1),",")[0] if arg_separator_idx > -1 else ([] as PackedStringArray)
 	@warning_ignore("static_called_on_instance")
 	var arg_values := command_info.convert_args(args)
 	command_info.add_default_args(arg_values)
@@ -183,10 +212,10 @@ func execute_or_defer_launch_arg(command_info: CommandInfo, args: Array[Variant]
 		Console.writeverb("Executing %s"%command_info.callable.get_method())
 		command_info.callable.callv(args)
 
-static func execute_deferred_launch_arg(command: Callable, args: Array) -> void:
-	if TimeUtils.is_startup():
+func execute_deferred_launch_arg(command: Callable, args: Array) -> void:
+	if Engine.get_process_frames() == 0:
 		Console.writeverb("Deferring %s"%command.get_method())
-		Quack.defer_to_next_frame(execute_deferred_launch_arg.bind(command,args))
+		defer_to_next_frame(execute_deferred_launch_arg.bind(command,args))
 	else:
 		Console.writeverb("Exeucting %s"%command.get_method())
 		command.callv(args)
@@ -201,7 +230,7 @@ func set_opacity(opacity: float) -> void:
 	set_background(box)
 
 func setup_stylebox(opacity: float, box: StyleBoxFlat) -> void:
-	var color = RenderingServer.get_default_clear_color()
+	var color := RenderingServer.get_default_clear_color()
 	color.a = opacity
 	box.bg_color = color
 	#box.border_color = color
@@ -222,7 +251,7 @@ func set_transparent() -> void:
 	set_background(StyleBoxEmpty.new())
 
 func setup_transparency() -> void:
-	var transparency: float = Quack.Settings.get_setting_safe(CONSOLE_TRANSPARENCY_SETTING_PATH,0.0)
+	var transparency: float = get_or_create_setting(CONSOLE_TRANSPARENCY_SETTING_PATH,0.0)
 	if transparency == 0.0:
 		return
 		#set_background(StyleBoxFlat.new())
@@ -235,9 +264,9 @@ func setup_window() -> void:
 	set_title("Console")
 	set_min_size(MINSIZE)
 	set_position(DEFAULTPOS)
-	setup_window_size.call_deferred()
-	focus_entered.connect(Inputs.pause_gameplay_inputs)
-	focus_exited.connect(Inputs.resume_gameplay_inputs)
+	setup_window_size.call_deferred(DEFAULTSIZE)
+	#focus_entered.connect(Inputs.pause_gameplay_inputs)
+	#focus_exited.connect(Inputs.resume_gameplay_inputs)
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	close_requested.connect(disable)
 
@@ -246,8 +275,20 @@ func setup_children() -> void:
 	setup_label()
 	setup_line()
 
-func setup_window_size() -> void:
-	Quack.setup_subwindow_size(self,DEFAULTSIZE)
+func setup_window_size(window_size := size) -> void:
+	var root := get_tree().get_root()
+	if root.size.x < size.x:
+		size.x = root.size.x - 60
+	if root.size.y < size.y:
+		size.y = root.size.y - 60
+	set_size(window_size)
+	var screen := DisplayServer.window_get_current_screen(get_window_id())
+	var screen_size := DisplayServer.screen_get_size(screen) if force_native else root.size
+	var offset: Vector2i = DisplayServer.screen_get_position(screen) if force_native else Vector2i.ZERO
+	if position.x > screen_size.x or position.x < 0:
+		position.x = screen_size.x + offset.x - size.x - 20
+	if position.y > screen_size.y or position.y < 0:
+		position.y = screen_size.y + offset.y - size.y - 20
 
 func setup_container() -> void:
 	add_child(container)
@@ -292,7 +333,6 @@ func toggle_activation() -> void:
 func activate() -> void:
 	popup()
 	command_line.grab_focus()
-#	if position.x > Quack.root.size.x or position.y > Quack.root.size.y:
 	setup_window_size()
 	# functionally the same as:
 	#Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -316,7 +356,7 @@ func _process(_delta: float) -> void:
 	parse_inputs()
 
 func parse_inputs() -> void:
-	if Input.is_action_just_pressed(toggle) or is_visible() and Input.is_action_just_pressed(&"ui_pause"):
+	if Input.is_action_just_pressed(toggle) or is_visible() and Input.is_action_just_pressed(&"ui_cancel"):
 		toggle_activation()
 	if Input.is_action_just_pressed(up):
 		if can_history_move():
@@ -327,7 +367,7 @@ func parse_inputs() -> void:
 	if !is_visible():
 		parse_shortcuts()
 
-var shortcuts: Array[StringName] = Quack.Settings.get_setting_safe(CONSOLE_SHORTCUTS_PATH,[] as Array[StringName]) as Array[StringName]
+var shortcuts: Array[StringName] = get_or_create_setting(CONSOLE_SHORTCUTS_PATH,[] as Array[StringName]) as Array[StringName]
 func parse_shortcuts() -> void:
 	# maybe make this mapped to a dictionary instead?
 	for shortcut in shortcuts:
@@ -342,12 +382,11 @@ func add_shortcut(shortcut: StringName) -> void:
 func parse_commands() -> void:
 	@warning_ignore("static_called_on_instance")
 	parse_commands_script(console_commands_script, command_string_map, commands)
-	for command in commands:
-		pass
 	# other scripts can go here
 
 func reload_commands() -> void:
 	command_string_map.clear()
+	commands.clear()
 	parse_commands()
 
 ## Writes a new line to the console and prints it to stdout.
@@ -400,12 +439,6 @@ func colored_desc(desc: String, v: Variant) -> void:
 	write("%s: %s"%[
 		BBCode.set_color(desc,Color.YELLOW),BBCode.set_color_by_type(v)
 	])
-
-## Writes [param s] to the console and prints it to stdout,
-## ONLY IF [method TimeUtils.is_physics_time_interval] [param i] is true.
-func write_on_interval(interval: float, ...args) -> void:
-	if TimeUtils.is_physics_time_interval(interval):
-		write.callv(args)
 
 ## Writes all [param args] to the console and prints it to stdout.
 func write(...args) -> void:
@@ -490,10 +523,10 @@ func write_in_color(s: String, color: Color) -> void:
 ## Writes [param s] to the console if the game is not exported, or if the game
 ## is running in verbose mode.
 func writeverb_exported(s: String) -> void:
-	if Quack.is_exported():
-		writeverb(s)
-	else:
+	if OS.has_feature("editor"):
 		write(s)
+	else:
+		writeverb(s)
 
 ## Writes [param s] to the console and pushes an error in the editor
 func push_err(s: String) -> void:
@@ -528,10 +561,6 @@ func get_assertfail_msg(assertion: bool, s: String, include_stack := false) -> v
 			add_err_msg(str(each))
 	assert(assertion,s)
 
-#func wrap_color(method: Callable, color: Color) -> void:
-	#readout.push_color(color)
-	#method.call()
-	#readout.pusH_color(Color.WHITE)
 
 ## Executes the inputted command and its arguments, given as [param input]. The
 ## command is parsed as the first string delimited by a space, and 
@@ -547,13 +576,14 @@ func execute_line(input: String) -> void:
 	for command in sub_commands:
 		execute_command(command)
 
-func execute_remote_command(sender_id: int, input: String) -> void:
+@rpc("any_peer") func execute_remote_command(input: String) -> void:
+	var sender_id := multiplayer.get_remote_sender_id()
 	var sub_commands := get_sub_commands(input)
 	for command in sub_commands:
 		if command.is_empty(): continue
 		write(str(sender_id," > ", input))
 		var command_string := command[0]
-		var command_info: CommandInfo = command_string_map.get(command_string)
+		var command_info: CommandInfo = get_command(command_string)
 		if not command_info: continue
 		if command_info.auth_only: continue
 		var args := command_info.convert_args(command.slice(1),sender_id)
@@ -568,18 +598,20 @@ func execute_remote_command(sender_id: int, input: String) -> void:
 func execute_command(input_args: PackedStringArray) -> void:
 	if input_args.is_empty():
 		return
+	var command_string := input_args[0]
+	if command_string.begins_with("#") or command_string.begins_with("/"): # or command_string.is_empty(): # <-- is_empty() is excluded because its supposed to be handled in get_sub_commands atm.
+		return
 	
 	var input := " ".join(input_args)
 	
-	var command_string: String = input_args[0]
-	var command_info: CommandInfo = command_string_map.get(command_string)
+	var command_info: CommandInfo = get_command(command_string)
 	
 	if command_info != null:
-		if command_info.auth_only and (not Quack.is_3D_scene() or not (is_multiplayer_authority() or Quack.Network.peer == null)):
+		if command_info.auth_only and not is_multiplayer_authority():
 			return Console.writerr("%s is an authority-only command, and cannot be executed on a remote peer."%command_string)
-		if command_info.accept_remote and not Quack.is_multiplayer_authority():
+		if command_info.accept_remote and not is_multiplayer_authority():
 			Console.write("Sending remote command %s."%BBCode.set_color(input,Color.YELLOW))
-			RemoteCommand.send(input)
+			execute_remote_command.rpc_id(1,input)
 			return increment_history(input)
 		var args := command_info.convert_args(input_args.slice(1))
 		command_info.add_default_args(args)
@@ -588,15 +620,35 @@ func execute_command(input_args: PackedStringArray) -> void:
 		else:
 			var err: Error = args.resize(command_info.num_args+int(command_info.accept_remote)) as Error
 			assert(err == OK, "Ayo wtf got error %s"%error_string(err))
-			command_info.callable.callv(args)
+			# NOTE: technically because this function only fails with the above assert,
+			# and because callv seems to bail if its arguments are incorrect, this GDScript
+			# argument checking now introduces a potential point of failure in release builds by
+			# assuming the size of args is the same size as command_info.args. Without this check,
+			# even without checking for err == OK before calling callv (which was how it was before
+			# this manual GDScript check), the command wouldve gone through and bailed just fine,
+			# even if resizing failed. But now it prolly crashes in release builds if resize fails.
+			# But, if it does, then something has probably already gone horribly wrong!
+			for i in command_info.num_args:
+				if command_info.args[i] > TYPE_NIL and typeof(args[i]) != command_info.args[i]:
+					Console.write(BBCode.set_color("Supplied argument %s (argument name: '%s') is of type %s, when it should be of type %s."%[
+						BBCode.set_color_by_type(args[i]), BBCode.set_color(command_info.args_info[i][CommandInfo.ARG_NAME],Color.WHITE), BBCode.set_color(type_string(typeof(args[i])),BBCode.get_type_color(typeof(args[i]))), BBCode.set_color(command_info.args_info[i][CommandInfo.ARG_TYPE_NAME],BBCode.get_type_color(command_info.args[i]))
+					],Color.INDIAN_RED))
+					err = ERR_INVALID_PARAMETER
+			if err == OK:
+				command_info.callable.callv(args)
 	else:
 		command_not_found(command_string)
 	
 	increment_history(input)
 
-func await_if_out_of_time() -> bool:
-	await Quack.await_if_out_of_time(text_max_frame_duration_before_deferrment)
-	return true
+func await_if_out_of_time(max_frac: float = text_max_frame_duration_before_deferrment) -> void:
+	var time_in_frame := Time.get_ticks_usec() - time
+	# max_time_in_frame (measured in usec) = 1 / max fps if set, otherwise 1 / main screen refresh rate.
+	var max_time_in_frame := (1. / (float(Engine.max_fps) if Engine.max_fps else DisplayServer.screen_get_refresh_rate())) * 1000000.
+	# If refresh rate can't be found it returns -1, so the initial <= 0 accounts for this.
+	if max_time_in_frame <= 0 or float(time_in_frame) / max_time_in_frame > max_frac:
+		await get_tree().process_frame
+	return
 
 func get_text() -> String:
 	return readout.get_parsed_text()
@@ -614,8 +666,8 @@ static func get_occurrences(string: String, delim: String) -> PackedInt32Array:
 		array[i] = string.find(delim,array[i-1])
 	return array
 
-static var semicolon_split := RegEx.create_from_string(';(?=(?:[^"]*"[^"]*")*[^"]*$)',true if OS.has_feature("editor") else false)
-static var substring_split := RegEx.create_from_string('([^"]*)"|(\\S+)',true if OS.has_feature("editor") else false)
+#static var semicolon_split := RegEx.create_from_string(';(?=(?:[^"]*"[^"]*")*[^"]*$)',true if OS.has_feature("editor") else false)
+#static var substring_split := RegEx.create_from_string('([^"]*)"|(\\S+)',true if OS.has_feature("editor") else false)
 
 static func get_sub_commands(input: String, arg_separator_delim_char := " ") -> Array[PackedStringArray]:
 	
@@ -634,10 +686,13 @@ static func get_sub_commands(input: String, arg_separator_delim_char := " ") -> 
 		#Console.write(i,current_char)
 		if current_char == ";":
 			if not in_smaller_string:
-				current_command.append(input.substr(last_new_arg_idx,i-last_new_arg_idx))
-				cmds.append(current_command)
+				var arg := input.substr(last_new_arg_idx,i-last_new_arg_idx)
+				if not arg.is_empty():
+					current_command.append(arg)
 				#Console.write("colon not in smaller string, adding",current_command)
-				current_command = []
+				if not current_command.is_empty():
+					cmds.append(current_command)
+					current_command = []
 				last_new_arg_idx = i + 1
 		elif current_char == "\"":
 			if in_smaller_string:
@@ -654,7 +709,7 @@ static func get_sub_commands(input: String, arg_separator_delim_char := " ") -> 
 				var arg := input.substr(last_new_arg_idx,i-last_new_arg_idx)
 				if not arg.is_empty():
 					current_command.append(arg)
-				#Console.write("Aadding to command",current_command[-1])
+				#Console.write("Adding to command",current_command[-1])
 				last_new_arg_idx = i+1
 		i += 1
 	if last_new_arg_idx < input_len:
@@ -671,7 +726,7 @@ func increment_history(input: String) -> void:
 
 @warning_ignore("shadowed_variable")
 func command_not_found(command_string: String) -> void:
-	write(str("Command '", command_string, "' not found"))
+	write("Command",BBCode.set_color(command_string,Color.DARK_GOLDENROD),"not found.")
 
 var ping_start_time: int
 @rpc("any_peer","unreliable") func receive_pingtest() -> void:
@@ -692,7 +747,7 @@ func profile(method: Callable, custom_text: String = "") -> Variant:
 	t2 -= t1
 	if custom_text.is_empty():
 		custom_text = method.get_method()
-	write(custom_text + " took %s useconds, %s seconds."%[t2,TimeUtils.usec_to_seconds(t2)])
+	write(custom_text + " took %s useconds, %s seconds."%[t2,float(t2) * 1e-06])
 	return result
 
 static func get_method_names(script_methods: Array[Dictionary]) -> PackedStringArray:
@@ -748,6 +803,9 @@ class CommandInfo:
 	func get_command_name() -> String:
 		return aliases[COMMAND_NAME_IDX]
 	
+	func get_command_key() -> String:
+		return aliases[COMMAND_NAME_IDX].remove_char(unicode_underscore)
+	
 	# the arg_types naming convention is hella stupid
 	func add_args(arg_types: Array[Dictionary]) -> void:
 		num_args = arg_types.size()
@@ -775,17 +833,6 @@ class CommandInfo:
 		#breakpoint
 		info[ARG_TYPE_NAME] = type_string(arg_info.type) if arg_info.class_name.is_empty() else arg_info.class_name
 		return info
-	
-	func add_shortened_aliases(string_map: Dictionary[String,CommandInfo]) -> void:
-		var alias: String
-		var shortened: String
-		for i in aliases.size():
-			alias = aliases[i]
-			shortened = alias.replace("_","")
-			if alias != shortened and !aliases.has(shortened):
-				aliases.append(shortened)
-				assert(!string_map.has(shortened),"Command String Map already has key %s."%[shortened])
-				string_map[shortened] = self
 	
 	func get_aliases() -> PackedStringArray:
 		return aliases.slice(1)
@@ -820,19 +867,42 @@ class CommandInfo:
 					value = str(arg).trim_prefix("\"").trim_suffix("\"")
 				elif type == TYPE_STRING_NAME:
 					value = StringName(str(arg).trim_prefix("\"").trim_suffix("\""))
+				# str_to_var is fucking stupid and doesnt pick up decimals without
+				# a 0 in front of them, so this check fixes that shit
+				elif type == TYPE_FLOAT:
+					if arg.is_valid_float():
+						value = float(arg)
+					# This else and the check afterwards are kinda arbitrary
+					# because either way it's not gonna work in the command
+					# methinks, idk
+					else:
+						value = str_to_var(arg)
+					if value == null:
+						value = arg
 				else:
 					value = str_to_var(arg)
+					# NOTE Fixes .5 and stuff not converting to int BUT
+					# creates situations where a command like 'hurtme asdf' quietly
+					# hits for 0 dmg instead of producing an error like "asdf is
+					# not a valid int" lmao.
+					# NOTE also 'hurtme Vector2(2,2)' turns it into 'hurtme 222'
+					# LMFAO
+					if type == TYPE_INT and not value is int:
+						value = int(arg)
 			else:
 				value = str_to_var(arg)
 			if value == null:
-				# str_to_var is fucking stupid and doesnt pick up decimals without
-				# a 0 in front of them, so this check fixes that shit
 				if arg.is_valid_float():
 					value = float(arg)
+				# Maybe change this because currently its not possible to add
+				# null as an arg to varadic parts of command args (NOTE)
 				else:
 					value = arg_strings[i]
 			arg_values[i] = value
 		return arg_values
+
+static func get_command_key(command_string: String) -> String:
+	return command_string.remove_char(unicode_underscore)
 
 static func get_command_info(script: GDScript, script_method_name: String) -> CommandInfo:
 	assert(script_method_name.ends_with(cmd_suffix),"Can't strip _cmd from script method %s if it doesn't end with _cmd."%script_method_name)
@@ -851,17 +921,19 @@ static func parse_commands_script(script: GDScript, string_map: Dictionary[Strin
 	#var method_names: PackedStringArray = get_method_names(script_methods)
 	
 	var const_names := PackedStringArray(script_consts.keys())
+	var alias_map: Dictionary[String,CommandInfo]
 	
 	# Try adding every method as a command
 	for method in script_methods:
 		try_add_command(script,method as Dictionary[String,Variant],string_map)
 	
-	
-	for constant_name:String in const_names:
+	for constant_name in const_names:
 		if constant_name.ends_with(defer_launch_arg_suffix):
-			string_map[constant_name.trim_suffix(defer_launch_arg_suffix)].defer_launch_arg = true
+			string_map[get_command_key(constant_name.trim_suffix(defer_launch_arg_suffix))].defer_launch_arg = true
+		
 		elif constant_name.ends_with(auth_only_suffix):
-			string_map[constant_name.trim_suffix(auth_only_suffix)].auth_only = true
+			string_map[get_command_key(constant_name.trim_suffix(auth_only_suffix))].auth_only = true
+		
 		# Remove debug-only methods if they're marked as debug-only
 		# NOTE: This doesn't care what type of value constant_name matches.
 		# Even if it's a string saying "actually I want this to work in
@@ -869,42 +941,37 @@ static func parse_commands_script(script: GDScript, string_map: Dictionary[Strin
 		# exists ending in _debug_only in a release build, then that command
 		# won't be registered.
 		elif !OS.is_debug_build() and constant_name.ends_with(debug_suffix):
-			string_map.erase(constant_name.trim_suffix(debug_suffix))
-	
-	for command:CommandInfo in string_map.values():
-		command_list.append(command)
-	
-	# Try adding every constant as a list of aliases for commands
-	for constant_name:String in const_names:
-		if constant_name.ends_with(alias_suffix):
+			string_map.erase(get_command_key(constant_name.trim_suffix(debug_suffix)))
+		
+		elif constant_name.ends_with(alias_suffix):
 			var constant_value: Variant = script_consts[constant_name]
 			if constant_value is PackedStringArray:
-				try_add_command_aliases(constant_name,constant_value,string_map)
+				try_add_command_aliases(constant_name,constant_value,string_map,alias_map)
 			else:
 				push_error("%s must be a PackedStringArray in order to be valid alias, but is %s."%[constant_name,type_string(typeof(constant_value))])
-	
-	# Create aliases that are just every existing command/alias, but without
-	# underscores
-	for info:CommandInfo in string_map.values():
-		info.add_shortened_aliases(string_map)
-	
-	for constant_name in script_consts.keys():
-		if constant_name.ends_with(help_suffix):
+		
+		elif constant_name.ends_with(help_suffix):
 			var constant_value: Variant = script_consts[constant_name]
 			if constant_value is String:
 				try_add_command_help(constant_name,constant_value,string_map)
+		
 		elif constant_name.ends_with(varadic_reason_suffix):
 			var constant_value: Variant = script_consts[constant_name]
 			if constant_value is String:
 				try_add_command_varadic_reason(constant_name,constant_value,string_map)
+	
+	for command:CommandInfo in string_map.values():
+		command_list.append(command)
+	
+	string_map.merge(alias_map)
 
 static func try_add_command(script: GDScript, method: Dictionary, string_map: Dictionary[String,CommandInfo]) -> void:
 	if !(method.name as String).ends_with(cmd_suffix):
 		return
 	
 	var command_info: CommandInfo = get_command_info(script,method.name as String)
-	assert(!string_map.has(command_info.get_command_name()),"Tried to add a redundant command. string_map already has command %.s"%command_info.get_command_name())
-	string_map[command_info.get_command_name()] = command_info
+	assert(!string_map.has(command_info.get_command_key()),"Tried to add a redundant command. string_map already has command %.s"%command_info.get_command_name())
+	string_map[command_info.get_command_key()] = command_info
 	command_info.add_args(method.args as Array[Dictionary])
 	command_info.varadic = method.flags & MethodFlags.METHOD_FLAG_VARARG
 	command_info.default_args = method.default_args as Array
@@ -914,29 +981,43 @@ static func try_add_command(script: GDScript, method: Dictionary, string_map: Di
 	command_info.num_required_args = command_info.num_args - command_info.num_default_args
 
 
-static func try_add_command_aliases(aliases_name: String, aliases: PackedStringArray, string_map: Dictionary[String,CommandInfo]) -> void:
+static func try_add_command_aliases(aliases_name: String, aliases: PackedStringArray, string_map: Dictionary[String,CommandInfo], alias_map: Dictionary[String,CommandInfo]) -> void:
 	var command_name: String = aliases_name.trim_suffix(alias_suffix)
-	if !string_map.has(command_name):
+	var command_key := get_command_key(command_name)
+	if !string_map.has(command_key):
 		@warning_ignore("standalone_ternary")
 		push_warning("%s const was found, but no command %s exists."%[aliases_name,command_name]) if OS.is_debug_build() else null
 		return
 	
-	var command_info: CommandInfo = string_map[command_name]
+	var command_info: CommandInfo = string_map[command_key]
 	command_info.aliases.append_array(aliases)
+	var alias_key: String
 	for alias in aliases:
-		string_map[alias] = command_info
+		alias_key = get_command_key(alias)
+		var existing_command := alias_map.get(alias_key) as CommandInfo
+		if existing_command:
+			push_warning("Alias %s already existed pointing to command %s (%s) when trying to add alias %s pointing to command %s (%s). Overwriting."%[
+				alias, existing_command, existing_command.get_command_name(), alias, command_info, command_info.get_command_name()
+			])
+		alias_map[alias_key] = command_info
 
 static func try_add_command_help(help_name: String,help_string: String,string_map: Dictionary[String,CommandInfo]) -> void:
 	var command_name: String = help_name.trim_suffix(help_suffix)
-	if !string_map.has(command_name):
+	var command_key := get_command_key(command_name)
+	if !string_map.has(command_key):
+		@warning_ignore("standalone_ternary")
+		push_warning("%s const was found, but no command %s exists."%[help_name,command_name]) if OS.is_debug_build() else null
 		return
 	
-	var command_info: CommandInfo = string_map[command_name]
+	var command_info: CommandInfo = string_map[command_key]
 	command_info.help_string = help_string
 
 static func try_add_command_varadic_reason(varadic_reason_name: String, varadic_reason_string: String, string_map: Dictionary[String,CommandInfo]) -> void:
 	var command_name := varadic_reason_name.trim_suffix(varadic_reason_suffix)
-	if !string_map.has(command_name):
+	var command_key := get_command_key(command_name)
+	if !string_map.has(command_key):
+		@warning_ignore("standalone_ternary")
+		push_warning("%s const was found, but no command %s exists."%[varadic_reason_name,command_name]) if OS.is_debug_build() else null
 		return
-	var command_info := string_map[command_name]
+	var command_info := string_map[command_key]
 	command_info.varadic_reason = varadic_reason_string
